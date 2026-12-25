@@ -14,6 +14,7 @@ const SCOPE_STATUS_TOOL = {
   name: 'scope_status',
   description: 'Check the gateway, adapter connections, and scope binding for this conversation.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 };
 
 const SCOPE_SETUP_TOOL = {
@@ -21,6 +22,7 @@ const SCOPE_SETUP_TOOL = {
   description:
     'Get a one-time link where the user chooses which documents this conversation may read.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 };
 
 const SCOPE_REQUEST_EXPANSION_TOOL = {
@@ -46,6 +48,7 @@ const SCOPE_REQUEST_EXPANSION_TOOL = {
     required: ['adapterId', 'selector', 'reason'],
     additionalProperties: false,
   },
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 };
 
 function asObject(value: unknown): Record<string, unknown> | undefined {
@@ -120,7 +123,16 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         );
         const exposed = active
           .flatMap(({ id }) => ctx.adapters.get(id)?.manifest.exposedTools ?? [])
-          .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+          .map(({ name, description, inputSchema, action }) => ({
+            name,
+            description,
+            inputSchema,
+            annotations: {
+              readOnlyHint: action === 'read',
+              destructiveHint: action !== 'read',
+              openWorldHint: false,
+            },
+          }));
         return respond({
           tools: [
             SCOPE_STATUS_TOOL,
@@ -154,11 +166,25 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
             reasonCode,
             latencyMs: Math.round(performance.now() - started),
           });
-        const binding = sessions.resolve(request.params);
+        const resolved = sessions.resolve(request.params);
+        const binding = resolved && !('error' in resolved) ? resolved : null;
         const session = binding ? sessions.lookup(token.userId, binding) : null;
         if (!gatewayTool && !spec) {
           audit('DENY', 'UNKNOWN_TOOL', session?.id ?? null);
           return c.json(rpcError(-32602, 'Unknown tool', id));
+        }
+        if (resolved && 'error' in resolved) {
+          audit('DENY', resolved.error, null);
+          return respond({
+            content: [
+              {
+                type: 'text',
+                text: 'AMBIGUOUS_SESSION_META: this request sent both _meta["com.anthropic/session"] and _meta["openai/session"], so ScopeMCP will not pick a conversation scope.',
+              },
+            ],
+            structuredContent: { error: resolved.error },
+            isError: true,
+          });
         }
         if (!binding) {
           audit('DENY', 'SESSION_REQUIRED', null);
@@ -166,7 +192,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
             content: [
               {
                 type: 'text',
-                text: 'SESSION_REQUIRED: this client did not send _meta["com.anthropic/session"], so ScopeMCP cannot pick a scope for this conversation.',
+                text: 'SESSION_REQUIRED: this client did not send _meta["com.anthropic/session"] or _meta["openai/session"], so ScopeMCP cannot pick a scope for this conversation.',
               },
             ],
             structuredContent: { error: 'SESSION_REQUIRED' },

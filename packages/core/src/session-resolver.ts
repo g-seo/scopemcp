@@ -5,23 +5,37 @@ import { sessionScopeRules, workSessions } from './db/schema.js';
 import { isPlainObject } from './selector.js';
 
 export const ANTHROPIC_SESSION_META_KEY = 'com.anthropic/session';
-export type SessionBinding = { bindingKind: 'anthropic_session'; externalKey: string };
+export const OPENAI_SESSION_META_KEY = 'openai/session';
+export type SessionBinding = {
+  bindingKind: 'anthropic_session' | 'openai_session';
+  externalKey: string;
+};
+export type SessionResolution = SessionBinding | { error: 'AMBIGUOUS_SESSION_META' } | null;
 
-export function resolveSessionBinding(params: unknown): SessionBinding | null {
+export function resolveSessionBinding(params: unknown): SessionResolution {
   if (!isPlainObject(params) || !Object.hasOwn(params, '_meta')) return null;
   const meta = params._meta;
-  if (!isPlainObject(meta) || !Object.hasOwn(meta, ANTHROPIC_SESSION_META_KEY)) return null;
-  const externalKey = meta[ANTHROPIC_SESSION_META_KEY];
+  if (!isPlainObject(meta)) return null;
+  const bindings = [
+    [ANTHROPIC_SESSION_META_KEY, 'anthropic_session'],
+    [OPENAI_SESSION_META_KEY, 'openai_session'],
+  ] as const;
+  const present = bindings.filter(([key]) => Object.hasOwn(meta, key));
+  if (present.length > 1) return { error: 'AMBIGUOUS_SESSION_META' };
+  const entry = present[0];
+  if (!entry) return null;
+  const [key, bindingKind] = entry;
+  const externalKey = meta[key];
   if (typeof externalKey !== 'string' || externalKey.length > 512 || !externalKey.trim()) {
     return null;
   }
-  return { bindingKind: 'anthropic_session', externalKey };
+  return { bindingKind, externalKey };
 }
 
 export class SessionResolver {
   constructor(private readonly db: Database) {}
 
-  resolve(params: unknown): SessionBinding | null {
+  resolve(params: unknown): SessionResolution {
     return resolveSessionBinding(params);
   }
 

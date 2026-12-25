@@ -174,7 +174,8 @@ export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
           .values({
             id: randomUUID(),
             userId,
-            label: 'Claude conversation',
+            label:
+              bindingKind === 'openai_session' ? 'ChatGPT conversation' : 'Claude conversation',
             bindingKind,
             externalKey,
             status: 'active',

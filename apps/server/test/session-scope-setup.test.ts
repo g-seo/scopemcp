@@ -7,7 +7,7 @@ import { BIND_TICKET_TTL_MS } from '../src/bind.js';
 import { hashPassword, sha256Hex } from '../src/security.js';
 import { BASE, json, makeApp, mcp, obtainTokens, sessionCookie, setupAdmin } from './helpers.js';
 
-const { bindTickets, sessionScopeRules, users, workSessions } = schema;
+const { auditLogs, bindTickets, sessionScopeRules, users, workSessions } = schema;
 const P1 = '11111111-1111-1111-1111-111111111111';
 const P2 = '22222222-2222-2222-2222-222222222222';
 const P3 = '33333333-3333-3333-3333-333333333333';
@@ -15,6 +15,7 @@ const P4 = '44444444-4444-4444-4444-444444444444';
 const A = 'v1.conversation-A';
 const B = 'v1.conversation-B';
 const meta = (key: unknown) => ({ 'com.anthropic/session': key });
+const openaiMeta = (key: unknown) => ({ 'openai/session': key });
 
 type Human = Awaited<ReturnType<typeof setupAdmin>>;
 let app: ReturnType<typeof makeApp>;
@@ -93,8 +94,8 @@ async function callTool(name: string, metadata?: unknown, args?: unknown) {
   return ((await response.json()) as { result: ToolResult }).result;
 }
 
-async function setup(key: string) {
-  const result = await callTool('scope_setup', meta(key));
+async function setup(key: string, metadata: Record<string, unknown> = meta(key)) {
+  const result = await callTool('scope_setup', metadata);
   expect(result.isError).toBe(false);
   expect(result.structuredContent.expiresAt).toBe(now + BIND_TICKET_TTL_MS);
   const ticket = new URL(result.structuredContent.setupUrl).searchParams.get('ticket');
@@ -149,8 +150,12 @@ function expected(input: ReturnType<typeof rule>) {
   };
 }
 
-async function bind(key: string, rules: ReturnType<typeof rule>[]) {
-  const response = await save(admin, await setup(key), rules);
+async function bind(
+  key: string,
+  rules: ReturnType<typeof rule>[],
+  metadata: Record<string, unknown> = meta(key),
+) {
+  const response = await save(admin, await setup(key, metadata), rules);
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ ok: true, ruleCount: rules.length });
 }
@@ -262,11 +267,8 @@ it('fails closed for invalid or absent conversation metadata even with existing 
     for (const metadata of [
       undefined,
       {},
-      meta(''),
-      meta('   '),
-      meta(123),
       [],
-      meta('x'.repeat(513)),
+      ...['', '   ', 123, 'x'.repeat(513)].flatMap((key) => [meta(key), openaiMeta(key)]),
     ]) {
       const result = await callTool(tool, metadata, { id: P1, _meta: meta(A) });
       expect(result).toMatchObject({
@@ -279,6 +281,50 @@ it('fails closed for invalid or absent conversation metadata even with existing 
   }
   expect(snapshot()).toEqual(before);
   expect(mock.counts.toolCalls).toBe(0);
+});
+
+it('isolates the same external key across Claude and ChatGPT binding kinds', async () => {
+  const cases = [
+    { metadata: meta(A), binding: 'anthropic_session', label: 'Claude conversation', root: P1 },
+    { metadata: openaiMeta(A), binding: 'openai_session', label: 'ChatGPT conversation', root: P2 },
+  ];
+  for (const { metadata, root } of cases) await bind(A, [rule(root, true)], metadata);
+  expect(snapshot().sessions).toHaveLength(2);
+  for (const { metadata, binding, label, root } of cases) {
+    expect(snapshot().sessions).toContainEqual(
+      expect.objectContaining({ externalKey: A, bindingKind: binding, label }),
+    );
+    const status = await callTool('scope_status', metadata);
+    expect(status.structuredContent.session).toMatchObject({
+      binding,
+      label,
+      rules: [expected(rule(root, true))],
+    });
+    expect(status.content[0].text).not.toContain(A);
+  }
+});
+
+it('audits ambiguous metadata without creating tickets or calling Notion', async () => {
+  await bind(A, [rule(P1, true)]);
+  const before = snapshot();
+  for (const name of ['scope_status', 'scope_setup', 'notion_fetch']) {
+    for (const value of [A, '']) {
+      const result = await callTool(name, { ...meta(A), ...openaiMeta(value) }, { id: P1 });
+      expect(result).toMatchObject({
+        isError: true,
+        structuredContent: { error: 'AMBIGUOUS_SESSION_META' },
+      });
+    }
+  }
+  expect(snapshot()).toEqual(before);
+  expect(mock.counts.toolCalls).toBe(0);
+  const denied = app.db
+    .select()
+    .from(auditLogs)
+    .where(eq(auditLogs.reasonCode, 'AMBIGUOUS_SESSION_META'))
+    .all();
+  expect(denied).toHaveLength(6);
+  for (const row of denied) expect(row).toMatchObject({ decision: 'DENY', sessionId: null });
 });
 
 it('requires CSRF and persists only validated hierarchy selectors with read access', async () => {

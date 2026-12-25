@@ -4,7 +4,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.js';
 import { ACCESS_TOKEN_TTL_MS } from '../src/oauth.js';
 import { sha256Hex } from '../src/security.js';
-import { BASE, json, makeApp, mcp, obtainTokens, TOOLS_LIST } from './helpers.js';
+import {
+  BASE,
+  expectNotionToolAnnotations,
+  json,
+  makeApp,
+  mcp,
+  obtainTokens,
+  TOOLS_LIST,
+} from './helpers.js';
 
 describe('OAuth discovery and MCP authentication', () => {
   let app: ReturnType<typeof makeApp>;
@@ -41,7 +49,33 @@ describe('OAuth discovery and MCP authentication', () => {
       authorization_endpoint: `${BASE}/authorize`,
       token_endpoint: `${BASE}/token`,
       registration_endpoint: `${BASE}/register`,
+      token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
+      code_challenge_methods_supported: ['S256'],
+      authorization_response_iss_parameter_supported: true,
     });
+  });
+
+  it('advertises explicit tool annotations with Notion connected', async () => {
+    const { tokens } = await obtainTokens(app.fetch);
+    const user = app.db.select().from(schema.users).get();
+    if (!user) throw new Error('Missing admin');
+    const endpoint = 'https://mcp.notion.com/mcp';
+    app.upstream.vault.saveCredentials(
+      user.id,
+      'notion',
+      {
+        accessToken: 'a',
+        refreshToken: 'r',
+        expiresAt: null,
+        scope: null,
+        mcpEndpoint: endpoint,
+        resource: endpoint,
+        tokenEndpoint: 'https://mcp.notion.com/token',
+        client: { clientId: 'seed', clientSecret: null, authMethod: 'none' },
+      },
+      now,
+    );
+    await expectNotionToolAnnotations(app.fetch, tokens.access_token);
   });
 
   it.each(['missing', 'basic', 'garbage', 'expired', 'revoked', 'refresh', 'wrong resource'])(

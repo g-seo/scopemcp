@@ -4,8 +4,10 @@ export * as schema from './db/schema.js';
 export { isPlainObject, validateSelector } from './selector.js';
 export {
   ANTHROPIC_SESSION_META_KEY,
+  OPENAI_SESSION_META_KEY,
   resolveSessionBinding,
   type SessionBinding,
+  type SessionResolution,
   SessionResolver,
 } from './session-resolver.js';
 export {

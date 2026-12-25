@@ -84,11 +84,22 @@ export async function setupAdmin(fetch: Fetcher) {
   return { cookie, csrfToken };
 }
 
-export async function registerClient(fetch: Fetcher, redirectUri = REDIRECT_URI) {
-  const response = await fetch('/register', json({ redirect_uris: [redirectUri] }));
+export async function registerClient(
+  fetch: Fetcher,
+  redirectUri = REDIRECT_URI,
+  metadata: Record<string, unknown> = {},
+) {
+  const response = await fetch('/register', json({ redirect_uris: [redirectUri], ...metadata }));
   expect(response.status).toBe(201);
-  const { client_id: clientId } = (await response.json()) as { client_id: string };
-  return { clientId, redirectUri };
+  const registration = (await response.json()) as {
+    client_id: string;
+    client_secret?: string;
+  };
+  return {
+    clientId: registration.client_id,
+    redirectUri,
+    clientSecret: registration.client_secret,
+  };
 }
 
 export function pkce() {
@@ -97,7 +108,7 @@ export function pkce() {
 }
 
 export function authorizeQuery(
-  client: Awaited<ReturnType<typeof registerClient>>,
+  client: { clientId: string; redirectUri: string },
   keys: ReturnType<typeof pkce>,
   overrides: Record<string, string> = {},
 ) {
@@ -133,7 +144,7 @@ export async function approve(
 
 export function exchangeCode(
   fetch: Fetcher,
-  client: Awaited<ReturnType<typeof registerClient>>,
+  client: { clientId: string; redirectUri: string },
   code: string,
   verifier: string,
   overrides: Record<string, string> = {},
@@ -258,6 +269,7 @@ export async function conversationCall(
   conversation: string | undefined,
   name: string,
   args: unknown = {},
+  metaKey = 'com.anthropic/session',
 ) {
   const response = await mcp(fetch, token, {
     jsonrpc: '2.0',
@@ -266,7 +278,7 @@ export async function conversationCall(
     params: {
       name,
       arguments: args,
-      ...(conversation === undefined ? {} : { _meta: { 'com.anthropic/session': conversation } }),
+      ...(conversation === undefined ? {} : { _meta: { [metaKey]: conversation } }),
     },
   });
   expect(response.status).toBe(200);
@@ -292,8 +304,9 @@ export async function bindConversation(
   admin: Human,
   conversation: string,
   selector: Record<string, unknown>,
+  metaKey = 'com.anthropic/session',
 ) {
-  const { result } = await conversationCall(fetch, token, conversation, 'scope_setup');
+  const { result } = await conversationCall(fetch, token, conversation, 'scope_setup', {}, metaKey);
   expect(result.isError).toBe(false);
   const setupUrl = result.structuredContent?.setupUrl;
   if (!setupUrl) throw new Error('Missing bind URL');
@@ -304,4 +317,25 @@ export async function bindConversation(
   );
   expect(response.status).toBe(200);
   return ticket;
+}
+
+export async function expectNotionToolAnnotations(fetch: Fetcher, token: string) {
+  const response = await mcp(fetch, token, TOOLS_LIST);
+  expect(response.status).toBe(200);
+  const { result } = (await response.json()) as {
+    result: { tools: { name: string; annotations: Record<string, boolean> }[] };
+  };
+  const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+  const scopeChange = { ...read, readOnlyHint: false };
+  expect(result.tools).toHaveLength(6);
+  expect(
+    Object.fromEntries(result.tools.map(({ name, annotations }) => [name, annotations])),
+  ).toEqual({
+    scope_status: read,
+    scope_setup: scopeChange,
+    scope_request_expansion: scopeChange,
+    notion_search: read,
+    notion_fetch: read,
+    notion_query_database: read,
+  });
 }
