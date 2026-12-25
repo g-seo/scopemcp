@@ -43,21 +43,41 @@ export const oauthClients = sqliteTable('oauth_clients', {
   createdAt: integer('created_at').notNull(),
 });
 
-export const oauthTokens = sqliteTable('oauth_tokens', {
-  tokenHash: text('token_hash').primaryKey(),
-  tokenType: text('token_type', { enum: ['access', 'refresh'] }).notNull(),
-  /** Reuse of a rotated refresh token revokes the whole family. */
-  familyId: text('family_id').notNull(),
+export const oauthAuthorizationCodes = sqliteTable('oauth_authorization_codes', {
+  codeHash: text('code_hash').primaryKey(),
   clientId: text('client_id')
     .notNull()
     .references(() => oauthClients.clientId, { onDelete: 'cascade' }),
   userId: userId(),
-  /** RFC 8707 audience. */
+  redirectUri: text('redirect_uri').notNull(),
+  codeChallenge: text('code_challenge').notNull(),
   resource: text('resource').notNull(),
   scope: text('scope').notNull(),
-  revokedAt: integer('revoked_at'),
+  familyId: text('family_id').notNull(),
+  usedAt: integer('used_at'),
   expiresAt: integer('expires_at').notNull(),
+  createdAt: integer('created_at').notNull(),
 });
+
+export const oauthTokens = sqliteTable(
+  'oauth_tokens',
+  {
+    tokenHash: text('token_hash').primaryKey(),
+    tokenType: text('token_type', { enum: ['access', 'refresh'] }).notNull(),
+    /** Reuse of a rotated refresh token revokes the whole family. */
+    familyId: text('family_id').notNull(),
+    clientId: text('client_id')
+      .notNull()
+      .references(() => oauthClients.clientId, { onDelete: 'cascade' }),
+    userId: userId(),
+    /** RFC 8707 audience. */
+    resource: text('resource').notNull(),
+    scope: text('scope').notNull(),
+    revokedAt: integer('revoked_at'),
+    expiresAt: integer('expires_at').notNull(),
+  },
+  (t) => [index('idx_oauth_tokens_family').on(t.familyId)],
+);
 
 // --- Encrypted upstream token vault ---
 
