@@ -15,7 +15,8 @@ export async function startServer(
   config: Pick<
     Config,
     'host' | 'port' | 'databasePath' | 'webDist' | 'publicBaseUrl' | 'notionMcpUrl'
-  >,
+  > &
+    Partial<Pick<Config, 'approvalTtlMs'>>,
   {
     now,
     vaultKeyring,

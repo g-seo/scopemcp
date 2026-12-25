@@ -1,9 +1,10 @@
 import { notionAdapter } from '@scopemcp/adapter-notion';
-import { AdapterRegistry, loadVaultKeyring, openDatabase } from '@scopemcp/core';
+import { AdapterRegistry, loadVaultKeyring, openDatabase, schema } from '@scopemcp/core';
 import type { Hono } from 'hono';
 import { expect } from 'vitest';
+import type { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
 import { createApp } from '../src/app.js';
-import { pkceChallengeS256, randomToken } from '../src/security.js';
+import { hashPassword, pkceChallengeS256, randomToken } from '../src/security.js';
 import { createUpstreamServices } from '../src/upstream.js';
 
 export type Fetcher = (path: string, init?: RequestInit) => Promise<Response>;
@@ -23,6 +24,7 @@ export function httpFetcher(baseUrl: string): Fetcher {
 export function makeApp({
   dbPath = ':memory:',
   clock,
+  approvalTtlMs,
   publicBaseUrl = BASE,
   webDist = '.',
   notionMcpUrl,
@@ -30,6 +32,7 @@ export function makeApp({
 }: {
   dbPath?: string;
   clock?: () => number;
+  approvalTtlMs?: number;
   publicBaseUrl?: string;
   webDist?: string;
   notionMcpUrl?: string;
@@ -44,6 +47,7 @@ export function makeApp({
     adapters: new AdapterRegistry([notionAdapter]),
     webDist,
     now: clock,
+    approvalTtlMs,
     notionMcpUrl,
     upstream,
   });
@@ -175,4 +179,127 @@ export function mcp(
   requestHeaders.set('Content-Type', 'application/json');
   requestHeaders.set('Authorization', `Bearer ${token}`);
   return fetch('/mcp', { method: 'POST', headers: requestHeaders, body: JSON.stringify(body) });
+}
+
+type TestApp = ReturnType<typeof makeApp>;
+type Human = Awaited<ReturnType<typeof setupAdmin>>;
+type MockNotion = Awaited<ReturnType<typeof startMockNotionUpstream>>;
+
+export async function loginOtherHuman(app: TestApp) {
+  const email = 'other@example.com';
+  const id = 'other-test-user';
+  app.db
+    .insert(schema.users)
+    .values({
+      id,
+      email,
+      createdAt: Date.now(),
+      passwordHash: await hashPassword(ADMIN.password),
+    })
+    .run();
+  const response = await app.fetch('/api/login', json({ email, password: ADMIN.password }));
+  expect(response.status).toBe(200);
+  const cookie = sessionCookie(response);
+  const session = await app.fetch('/api/session', { headers: { Cookie: cookie } });
+  expect(session.status).toBe(200);
+  const { csrfToken } = (await session.json()) as { csrfToken: string };
+  return { cookie, csrfToken, id };
+}
+
+export function seedNotion(app: TestApp, mock: MockNotion, now: number) {
+  const user = app.db.select().from(schema.users).get();
+  if (!user) throw new Error('Missing admin');
+  const seeded = mock.issueTokens('seed');
+  app.upstream.vault.saveCredentials(
+    user.id,
+    'notion',
+    {
+      accessToken: seeded.access_token,
+      refreshToken: seeded.refresh_token,
+      expiresAt: now - 1,
+      scope: null,
+      mcpEndpoint: mock.mcpUrl,
+      resource: mock.mcpUrl,
+      tokenEndpoint: `${mock.url}/token`,
+      client: { clientId: 'seed', clientSecret: null, authMethod: 'none' },
+    },
+    now,
+  );
+  return { seeded, userId: user.id };
+}
+
+export function human(
+  h?: Human,
+  {
+    method = 'POST',
+    body = {},
+    csrf = h?.csrfToken,
+    bearer,
+  }: {
+    method?: 'GET' | 'POST';
+    body?: object;
+    csrf?: string | null;
+    bearer?: string;
+  } = {},
+): RequestInit {
+  const request = method === 'GET' ? { method } : json(body);
+  const headers = new Headers(request.headers);
+  if (h) headers.set('Cookie', h.cookie);
+  if (csrf !== undefined && csrf !== null) headers.set('X-CSRF-Token', csrf);
+  if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
+  return { ...request, headers };
+}
+
+export async function conversationCall(
+  fetch: Fetcher,
+  token: string,
+  conversation: string | undefined,
+  name: string,
+  args: unknown = {},
+) {
+  const response = await mcp(fetch, token, {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: {
+      name,
+      arguments: args,
+      ...(conversation === undefined ? {} : { _meta: { 'com.anthropic/session': conversation } }),
+    },
+  });
+  expect(response.status).toBe(200);
+  const text = await response.text();
+  const { result } = JSON.parse(text) as {
+    result: {
+      content: { type: string; text: string }[];
+      structuredContent?: {
+        error?: string;
+        setupUrl?: string;
+        requestId?: string;
+        approvalUrl?: string;
+      };
+      isError: boolean;
+    };
+  };
+  return { result, text };
+}
+
+export async function bindConversation(
+  fetch: Fetcher,
+  token: string,
+  admin: Human,
+  conversation: string,
+  selector: Record<string, unknown>,
+) {
+  const { result } = await conversationCall(fetch, token, conversation, 'scope_setup');
+  expect(result.isError).toBe(false);
+  const setupUrl = result.structuredContent?.setupUrl;
+  if (!setupUrl) throw new Error('Missing bind URL');
+  const ticket = new URL(setupUrl).searchParams.get('ticket');
+  const response = await fetch(
+    '/api/bind',
+    human(admin, { body: { ticket, adapterId: 'notion', rules: [{ selector }] } }),
+  );
+  expect(response.status).toBe(200);
+  return ticket;
 }

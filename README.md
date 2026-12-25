@@ -4,10 +4,10 @@ ScopeMCP is a self-hosted MCP gateway that limits which documents an AI agent ca
 separately for each conversation. You choose the pages or folders for a conversation. The
 agent can then search and read only those, live from the original service.
 
-> **Status:** early development. The gateway supports OAuth 2.1 client connections and
-> the `scope_status` and `scope_setup` MCP tools. You can connect Notion from the dashboard
-> and choose a document scope for each Claude conversation through `/ui/bind`.
-> Notion data access is planned for later Stage 1a issues.
+> **Status:** Stage 1a supports connecting Claude to Notion through OAuth 2.1 and choosing
+> a read scope for each conversation through `/ui/bind`. The `scope_request_expansion` MCP
+> tool sends requests to the web approval queue. The dashboard also provides per-conversation
+> scope revocation, a metadata-only audit viewer, and a client protection checklist.
 
 ```text
 Claude / ChatGPT -> ScopeMCP (OAuth 2.1 + policy gateway) -> Notion MCP / Google Drive MCP
@@ -64,6 +64,9 @@ set the new key and a new `VAULT_KEY_ID`, then list old keys in `VAULT_PREVIOUS_
 refresh.
 
 `NOTION_MCP_URL` overrides `https://mcp.notion.com/mcp`, for example to use a local mock.
+`APPROVAL_TTL_SECONDS` sets how long a scope expansion request can be approved, from 60 to
+86400 seconds, with a default of 900 seconds.
+
 In development, set `PUBLIC_BASE_URL=http://127.0.0.1:5173` and open the dashboard on
 that origin so the OAuth callback returns through Vite's API proxy.
 
@@ -82,7 +85,7 @@ volume.
 | ------------------------- | -------------------------------------------------------------- |
 | `packages/adapter-sdk`    | Contract between the core and the service adapters             |
 | `packages/core`           | Adapter registry, database, token vault and upstream transport |
-| `packages/adapter-notion` | Notion adapter (skeleton, denies every call)                   |
+| `packages/adapter-notion` | Notion adapter for scope browsing, search, fetch and queries   |
 | `apps/server`             | Gateway server                                                 |
 | `apps/web`                | Control plane web UI                                           |
 
@@ -90,6 +93,9 @@ volume.
 
 - Connect and disconnect a real Notion account in the ScopeMCP dashboard. Then remove
   ScopeMCP under Notion Settings > Connections.
+- In a real Claude.ai conversation connected over public HTTPS, request a scope expansion.
+  Approve it in the browser, verify Claude can read the document, then revoke the rule and
+  verify Claude can no longer fetch it through ScopeMCP.
 
 ## Documents
 

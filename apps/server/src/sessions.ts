@@ -1,0 +1,174 @@
+import { schema, writeAuditLog } from '@scopemcp/core';
+import { and, desc, eq } from 'drizzle-orm';
+import { Hono } from 'hono';
+import type { GatewayContext } from './app.js';
+import { rejectBearer, requireHumanSession } from './control-plane.js';
+
+const { approvalRequests, auditLogs, sessionScopeRules, workSessions } = schema;
+
+export function registerSessionRoutes(app: Hono, ctx: GatewayContext) {
+  const api = new Hono();
+  const requireSession = requireHumanSession(ctx, { csrf: false });
+  const requireCsrf = requireHumanSession(ctx, { csrf: true });
+
+  api.get('/api/sessions', rejectBearer, requireSession, (c) => {
+    const { userId } = c.get('humanSession');
+    const sessions = ctx.db
+      .select({
+        id: workSessions.id,
+        label: workSessions.label,
+        bindingKind: workSessions.bindingKind,
+        status: workSessions.status,
+        createdAt: workSessions.createdAt,
+        updatedAt: workSessions.updatedAt,
+      })
+      .from(workSessions)
+      .where(eq(workSessions.userId, userId))
+      .orderBy(desc(workSessions.updatedAt))
+      .all();
+    const rules = ctx.db
+      .select()
+      .from(sessionScopeRules)
+      .where(eq(sessionScopeRules.userId, userId))
+      .all();
+    const grouped = new Map<
+      string,
+      Omit<typeof sessionScopeRules.$inferSelect, 'sessionId' | 'userId'>[]
+    >();
+    for (const { sessionId, userId: _owner, ...rule } of rules) {
+      const list = grouped.get(sessionId);
+      if (list) list.push(rule);
+      else grouped.set(sessionId, [rule]);
+    }
+    return c.json({
+      sessions: sessions.map((session) => ({ ...session, rules: grouped.get(session.id) ?? [] })),
+    });
+  });
+
+  api.post('/api/sessions/:id/rules/:ruleId/revoke', rejectBearer, requireCsrf, (c) => {
+    const { userId } = c.get('humanSession');
+    const sessionId = c.req.param('id');
+    const ruleId = c.req.param('ruleId');
+    const revoked = ctx.db.transaction(
+      (tx) => {
+        const rule = tx
+          .delete(sessionScopeRules)
+          .where(
+            and(
+              eq(sessionScopeRules.id, ruleId),
+              eq(sessionScopeRules.sessionId, sessionId),
+              eq(sessionScopeRules.userId, userId),
+            ),
+          )
+          .returning()
+          .get();
+        if (!rule) return false;
+        writeAuditLog(tx, {
+          ts: ctx.now(),
+          userId,
+          sessionId,
+          adapterId: rule.adapterId,
+          tool: 'scope_revoke',
+          action: 'admin',
+          targetId: typeof rule.selector.resourceId === 'string' ? rule.selector.resourceId : null,
+          decision: 'REVOKED',
+          reasonCode: 'RULE_REVOKED',
+          latencyMs: null,
+        });
+        return true;
+      },
+      { behavior: 'immediate' },
+    );
+    return revoked ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404);
+  });
+
+  api.post('/api/sessions/:id/revoke', rejectBearer, requireCsrf, (c) => {
+    const { userId } = c.get('humanSession');
+    const sessionId = c.req.param('id');
+    const revoked = ctx.db.transaction(
+      (tx) => {
+        const now = ctx.now();
+        const session = tx
+          .update(workSessions)
+          .set({ status: 'revoked', updatedAt: now })
+          .where(and(eq(workSessions.id, sessionId), eq(workSessions.userId, userId)))
+          .run();
+        if (session.changes !== 1) return false;
+        tx.delete(sessionScopeRules)
+          .where(
+            and(eq(sessionScopeRules.sessionId, sessionId), eq(sessionScopeRules.userId, userId)),
+          )
+          .run();
+        tx.update(approvalRequests)
+          .set({ status: 'EXPIRED', decidedAt: now })
+          .where(
+            and(
+              eq(approvalRequests.sessionId, sessionId),
+              eq(approvalRequests.userId, userId),
+              eq(approvalRequests.status, 'PENDING'),
+            ),
+          )
+          .run();
+        writeAuditLog(tx, {
+          ts: now,
+          userId,
+          sessionId,
+          adapterId: 'gateway',
+          tool: 'scope_revoke',
+          action: 'admin',
+          decision: 'REVOKED',
+          reasonCode: 'SESSION_REVOKED',
+          latencyMs: null,
+        });
+        return true;
+      },
+      { behavior: 'immediate' },
+    );
+    return revoked ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404);
+  });
+
+  api.get('/api/audit', rejectBearer, requireSession, (c) => {
+    const { userId } = c.get('humanSession');
+    const { sessionId, adapterId, decision, limit: rawLimit } = c.req.query();
+    const auditDecision = auditLogs.decision.enumValues.find((value) => value === decision);
+    const limit = Number(rawLimit ?? 100);
+    if (
+      (decision !== undefined && !auditDecision) ||
+      (sessionId !== undefined && sessionId.length > 128) ||
+      (adapterId !== undefined && adapterId.length > 128) ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 500
+    ) {
+      return c.json({ error: 'invalid_request' }, 400);
+    }
+    const entries = ctx.db
+      .select({
+        id: auditLogs.id,
+        ts: auditLogs.ts,
+        sessionId: auditLogs.sessionId,
+        adapterId: auditLogs.adapterId,
+        tool: auditLogs.tool,
+        action: auditLogs.action,
+        targetId: auditLogs.targetId,
+        decision: auditLogs.decision,
+        reasonCode: auditLogs.reasonCode,
+        latencyMs: auditLogs.latencyMs,
+      })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.userId, userId),
+          sessionId === undefined ? undefined : eq(auditLogs.sessionId, sessionId),
+          adapterId === undefined ? undefined : eq(auditLogs.adapterId, adapterId),
+          auditDecision === undefined ? undefined : eq(auditLogs.decision, auditDecision),
+        ),
+      )
+      .orderBy(desc(auditLogs.ts), desc(auditLogs.id))
+      .limit(limit)
+      .all();
+    return c.json({ entries });
+  });
+
+  app.route('/', api);
+}

@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { upstreamUrl } from '@scopemcp/core';
+import { APPROVAL_TTL_MS } from './approvals.js';
 
 export interface Config {
   host: string;
@@ -9,6 +10,7 @@ export interface Config {
   webDist: string;
   publicBaseUrl: string;
   notionMcpUrl?: string;
+  approvalTtlMs: number;
 }
 
 export function normalizeAdvertisedHost(host: string): string {
@@ -39,6 +41,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(`PORT must be an integer from 1 to 65535, got "${env.PORT}"`);
   }
+  const approvalTtlSeconds = Number(env.APPROVAL_TTL_SECONDS || APPROVAL_TTL_MS / 1000);
+  if (
+    !Number.isInteger(approvalTtlSeconds) ||
+    approvalTtlSeconds < 60 ||
+    approvalTtlSeconds > 86400
+  ) {
+    throw new Error('APPROVAL_TTL_SECONDS must be an integer from 60 to 86400');
+  }
   const host = env.HOST || '127.0.0.1';
   const publicBaseUrl = env.PUBLIC_BASE_URL?.trim();
   const notionMcpUrl = env.NOTION_MCP_URL?.trim();
@@ -53,6 +63,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   return {
     notionMcpUrl,
+    approvalTtlMs: approvalTtlSeconds * 1000,
     host,
     port,
     publicBaseUrl: publicBaseUrl

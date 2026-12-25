@@ -142,6 +142,7 @@ describe.each(['HTTP', 'in-process'] as const)('Notion OAuth connection (%s)', (
     expect(await tools()).toEqual([
       'scope_status',
       'scope_setup',
+      'scope_request_expansion',
       'notion_search',
       'notion_fetch',
       'notion_query_database',

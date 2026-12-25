@@ -48,7 +48,7 @@ function checkTicket(db: Pick<Database, 'select'>, token: unknown, userId: strin
   return { row };
 }
 
-function parseRules(input: unknown[], selectorSchema: Record<string, unknown>) {
+export function parseRules(input: unknown[], selectorSchema: Record<string, unknown>) {
   const rules: { selector: Record<string, unknown>; displayLabel: string }[] = [];
   const seen = new Set<string>();
   for (const rule of input) {

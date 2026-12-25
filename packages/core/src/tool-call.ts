@@ -20,7 +20,10 @@ export const OPAQUE_ERROR = {
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
-export function writeAuditLog(db: Database, entry: Omit<typeof auditLogs.$inferInsert, 'id'>) {
+export function writeAuditLog(
+  db: Pick<Database, 'insert'>,
+  entry: Omit<typeof auditLogs.$inferInsert, 'id'>,
+) {
   const {
     ts,
     userId,

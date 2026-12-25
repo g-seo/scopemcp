@@ -3,10 +3,12 @@ import type { AdapterRegistry, Database } from '@scopemcp/core';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { APPROVAL_TTL_MS, registerApprovalRoutes } from './approvals.js';
 import { registerBindRoutes } from './bind.js';
 import { registerControlPlane } from './control-plane.js';
 import { registerMcp } from './mcp.js';
 import { registerOAuth } from './oauth.js';
+import { registerSessionRoutes } from './sessions.js';
 import { registerUpstreamRoutes, type UpstreamServices } from './upstream.js';
 
 export interface AppDependencies {
@@ -16,6 +18,7 @@ export interface AppDependencies {
   publicBaseUrl: string;
   adapters: AdapterRegistry;
   now?: () => number;
+  approvalTtlMs?: number;
   upstream: UpstreamServices;
   notionMcpUrl?: string;
 }
@@ -31,6 +34,7 @@ export function createApp({
   publicBaseUrl,
   adapters,
   now = Date.now,
+  approvalTtlMs = APPROVAL_TTL_MS,
   upstream,
   notionMcpUrl,
 }: AppDependencies): Hono {
@@ -40,6 +44,7 @@ export function createApp({
     mcpResource: `${publicBaseUrl}/mcp`,
     adapters,
     now,
+    approvalTtlMs,
     upstream,
     notionMcpUrl,
   };
@@ -67,6 +72,8 @@ export function createApp({
   registerControlPlane(app, ctx);
   registerUpstreamRoutes(app, ctx);
   registerBindRoutes(app, ctx);
+  registerApprovalRoutes(app, ctx);
+  registerSessionRoutes(app, ctx);
   registerOAuth(app, ctx);
   registerMcp(app, ctx);
 
