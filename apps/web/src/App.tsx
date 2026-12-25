@@ -1,10 +1,22 @@
+import { ApprovalsPage } from './pages/ApprovalsPage.js';
+import { AuditPage } from './pages/AuditPage.js';
 import { BindPage } from './pages/BindPage.js';
 import { DashboardPage } from './pages/DashboardPage.js';
 import { LoginPage } from './pages/LoginPage.js';
+import { SessionsPage } from './pages/SessionsPage.js';
 import { SetupPage } from './pages/SetupPage.js';
 
 export function App() {
-  switch (window.location.pathname) {
+  const path = window.location.pathname;
+  const detail = /^\/ui\/approvals\/([^/]+)$/.exec(path);
+  if (detail) return <ApprovalsPage id={detail[1]} />;
+  switch (path) {
+    case '/ui/approvals':
+      return <ApprovalsPage />;
+    case '/ui/sessions':
+      return <SessionsPage />;
+    case '/ui/audit':
+      return <AuditPage />;
     case '/ui/bind':
       return <BindPage />;
     case '/ui/setup':

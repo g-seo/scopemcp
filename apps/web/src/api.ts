@@ -13,3 +13,16 @@ export async function api<T>(
   });
   return { status: response.status, data: (await response.json()) as T };
 }
+
+type Session = { user: { id: string; email: string }; csrfToken: string };
+
+export async function loadSession() {
+  const { status, data } = await api<Session>('/api/session');
+  if (status === 401) {
+    const next = window.location.pathname + window.location.search;
+    window.location.replace(`/ui/login?next=${encodeURIComponent(next)}`);
+    return null;
+  }
+  if (status !== 200) throw new Error('Session unavailable');
+  return data;
+}

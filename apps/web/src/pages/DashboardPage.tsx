@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { OnboardingChecklist } from '../components/OnboardingChecklist.js';
 
 type Session = { user: { email: string }; csrfToken: string };
 type Status = { mcpUrl: string; adapters: { id: string; displayName: string; status: string }[] };
@@ -112,6 +113,20 @@ export function DashboardPage() {
             <code>{status.mcpUrl}</code>
           </p>
           <p>Claude의 사용자 지정 커넥터에 이 주소를 입력하세요.</p>
+          <OnboardingChecklist />
+          <nav aria-label="범위 관리">
+            <ul>
+              <li>
+                <a href="/ui/approvals">승인 요청</a>
+              </li>
+              <li>
+                <a href="/ui/sessions">대화별 범위</a>
+              </li>
+              <li>
+                <a href="/ui/audit">감사 로그</a>
+              </li>
+            </ul>
+          </nav>
           <h2>서비스 연결</h2>
           <ul>
             {status.adapters.map((adapter) => (
