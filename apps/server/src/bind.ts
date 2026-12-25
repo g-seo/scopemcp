@@ -6,32 +6,58 @@ import {
   schema,
   validateSelector,
 } from '@scopemcp/core';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, count, eq, gt, isNull, lte } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { GatewayContext } from './app.js';
 import { adapterStatuses, readJson, requireHumanSession } from './control-plane.js';
 import { randomToken, sha256Hex } from './security.js';
 
-const { bindTickets, sessionScopeRules, workSessions } = schema;
+const { approvalRequests, bindTickets, sessionScopeRules, workSessions } = schema;
 export const BIND_TICKET_TTL_MS = 15 * 60 * 1000;
+export const BIND_TICKET_CONVERSATION_LIMIT = 10;
+export const BIND_TICKET_USER_ACTIVE_LIMIT = 50;
 
 export function issueBindTicket(ctx: GatewayContext, userId: string, binding: SessionBinding) {
-  const token = randomToken();
-  const expiresAt = ctx.now() + BIND_TICKET_TTL_MS;
-  ctx.db
-    .insert(bindTickets)
-    .values({
-      ticketHash: sha256Hex(token),
-      userId,
-      ...binding,
-      usedAt: null,
-      expiresAt,
-    })
-    .run();
-  return {
-    setupUrl: `${ctx.publicBaseUrl}/ui/bind?ticket=${encodeURIComponent(token)}`,
-    expiresAt,
-  };
+  return ctx.db.transaction(
+    (tx) => {
+      const now = ctx.now();
+      tx.delete(bindTickets).where(lte(bindTickets.expiresAt, now)).run();
+      const forUser = and(eq(bindTickets.userId, userId), gt(bindTickets.expiresAt, now));
+      // The TTL equals the issuance window, so unexpired rows count even after use.
+      const conversation = tx
+        .select({ total: count() })
+        .from(bindTickets)
+        .where(
+          and(
+            forUser,
+            eq(bindTickets.bindingKind, binding.bindingKind),
+            eq(bindTickets.externalKey, binding.externalKey),
+          ),
+        )
+        .get();
+      if ((conversation?.total ?? 0) >= BIND_TICKET_CONVERSATION_LIMIT)
+        return { error: 'RATE_LIMITED' } as const;
+
+      const active = tx
+        .select({ total: count() })
+        .from(bindTickets)
+        .where(and(forUser, isNull(bindTickets.usedAt)))
+        .get();
+      if ((active?.total ?? 0) >= BIND_TICKET_USER_ACTIVE_LIMIT)
+        return { error: 'RATE_LIMITED' } as const;
+
+      const token = randomToken();
+      const expiresAt = now + BIND_TICKET_TTL_MS;
+      tx.insert(bindTickets)
+        .values({ ticketHash: sha256Hex(token), userId, ...binding, usedAt: null, expiresAt })
+        .run();
+      return {
+        setupUrl: `${ctx.publicBaseUrl}/ui/bind?ticket=${encodeURIComponent(token)}`,
+        expiresAt,
+      };
+    },
+    { behavior: 'immediate' },
+  );
 }
 
 function checkTicket(db: Pick<Database, 'select'>, token: unknown, userId: string, now: number) {
@@ -162,6 +188,16 @@ export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
           .returning({ id: workSessions.id })
           .get();
 
+        tx.update(approvalRequests)
+          .set({ status: 'EXPIRED', decidedAt: now })
+          .where(
+            and(
+              eq(approvalRequests.sessionId, sessionId),
+              eq(approvalRequests.userId, userId),
+              eq(approvalRequests.status, 'PENDING'),
+            ),
+          )
+          .run();
         tx.delete(sessionScopeRules)
           .where(
             and(eq(sessionScopeRules.sessionId, sessionId), eq(sessionScopeRules.userId, userId)),
@@ -182,11 +218,12 @@ export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
             })),
           )
           .run();
-        return { ruleCount: rules.length };
+        return { ruleCount: rules.length, sessionId };
       },
       { behavior: 'immediate' },
     );
     if (!('ruleCount' in result)) return c.json({ error: result.error }, result.status);
+    ctx.sessionCaps.clear(result.sessionId);
     return c.json({ ok: true, ruleCount: result.ruleCount });
   });
 

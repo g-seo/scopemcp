@@ -60,22 +60,6 @@ function rpcError(code: number, message: string, id: string | number | null = nu
 
 export function registerMcp(app: Hono, ctx: GatewayContext) {
   const sessions = new SessionResolver(ctx.db);
-  const caps = new Map<string, Set<string>>();
-  function bagFor(sessionId: string) {
-    return {
-      async has(ref: string) {
-        return caps.get(sessionId)?.has(ref) ?? false;
-      },
-      async grant(ref: string) {
-        let refs = caps.get(sessionId);
-        if (!refs) {
-          refs = new Set<string>();
-          caps.set(sessionId, refs);
-        }
-        refs.add(ref);
-      },
-    };
-  }
   app.on(['GET', 'POST', 'DELETE'], '/mcp', async (c) => {
     const token = authenticateBearer(c, ctx);
     if (!token) {
@@ -189,8 +173,22 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
             isError: true,
           });
         }
+        const rateLimited = () => {
+          audit('DENY', 'RATE_LIMITED', session?.id ?? null);
+          return respond({
+            content: [
+              {
+                type: 'text',
+                text: 'RATE_LIMITED: too many setup links were requested for this conversation or user. Try again in up to 15 minutes.',
+              },
+            ],
+            structuredContent: { error: 'RATE_LIMITED' },
+            isError: true,
+          });
+        };
         if (name === SCOPE_SETUP_TOOL.name) {
           const ticket = issueBindTicket(ctx, token.userId, binding);
+          if (ticket.error) return rateLimited();
           audit('ALLOW', 'BIND_TICKET_ISSUED', session?.id ?? null);
           return respond({
             content: [
@@ -206,6 +204,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
 
         const notConfigured = () => {
           const ticket = issueBindTicket(ctx, token.userId, binding);
+          if (ticket.error) return rateLimited();
           audit('DENY', 'SCOPE_NOT_CONFIGURED', session?.id ?? null);
           return respond({
             content: [
@@ -240,6 +239,19 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
               isError: true,
             });
           }
+          if (request.error === 'ALREADY_ALLOWED') {
+            audit('DENY', 'ALREADY_ALLOWED', session.id);
+            return respond({
+              content: [
+                {
+                  type: 'text',
+                  text: 'ALREADY_ALLOWED: this conversation can already read that selector.',
+                },
+              ],
+              structuredContent: { error: 'ALREADY_ALLOWED' },
+              isError: true,
+            });
+          }
           const { requestId, approvalUrl } = request;
           return respond({
             content: [
@@ -268,7 +280,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
               sessionId: session.id,
               rules,
               transport: ctx.upstream.transport,
-              sessionCaps: bagFor(session.id),
+              sessionCaps: ctx.sessionCaps.forSession(session.id),
             }),
           );
         }

@@ -3,7 +3,7 @@ import { AdapterRegistry, loadVaultKeyring, openDatabase, schema } from '@scopem
 import type { Hono } from 'hono';
 import { expect } from 'vitest';
 import type { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
-import { createApp } from '../src/app.js';
+import { createApp, createSessionCaps } from '../src/app.js';
 import { hashPassword, pkceChallengeS256, randomToken } from '../src/security.js';
 import { createUpstreamServices } from '../src/upstream.js';
 
@@ -41,6 +41,7 @@ export function makeApp({
   const db = openDatabase(dbPath);
   const vaultKeyring = loadVaultKeyring({ databasePath: dbPath });
   const upstream = createUpstreamServices({ db, vaultKeyring, now: clock, fetch });
+  const sessionCaps = createSessionCaps();
   const app = createApp({
     db,
     publicBaseUrl,
@@ -50,8 +51,9 @@ export function makeApp({
     approvalTtlMs,
     notionMcpUrl,
     upstream,
+    sessionCaps,
   });
-  return { db, fetch: appFetcher(app), upstream };
+  return { db, fetch: appFetcher(app), upstream, sessionCaps };
 }
 
 export function json(body: unknown): RequestInit {
@@ -206,7 +208,7 @@ export async function loginOtherHuman(app: TestApp) {
   return { cookie, csrfToken, id };
 }
 
-export function seedNotion(app: TestApp, mock: MockNotion, now: number) {
+export function seedNotion(app: Omit<TestApp, 'sessionCaps'>, mock: MockNotion, now: number) {
   const user = app.db.select().from(schema.users).get();
   if (!user) throw new Error('Missing admin');
   const seeded = mock.issueTokens('seed');
