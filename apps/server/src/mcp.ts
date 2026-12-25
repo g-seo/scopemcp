@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { SessionResolver } from '@scopemcp/core';
+import { isPlainObject, runAdapterTool, SessionResolver, writeAuditLog } from '@scopemcp/core';
 import type { Hono } from 'hono';
 import type { GatewayContext } from './app.js';
 import { issueBindTicket } from './bind.js';
@@ -9,7 +9,6 @@ import { authenticateBearer } from './oauth.js';
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const SERVER_INFO = { name: 'scopemcp', version: '0.0.0' };
 const CAPABILITIES = { tools: { listChanged: false } };
-const ACCESS_DENIED_OR_NOT_FOUND = 'ACCESS_DENIED_OR_NOT_FOUND';
 const SCOPE_STATUS_TOOL = {
   name: 'scope_status',
   description: 'Check the gateway, adapter connections, and scope binding for this conversation.',
@@ -35,6 +34,22 @@ function rpcError(code: number, message: string, id: string | number | null = nu
 
 export function registerMcp(app: Hono, ctx: GatewayContext) {
   const sessions = new SessionResolver(ctx.db);
+  const caps = new Map<string, Set<string>>();
+  function bagFor(sessionId: string) {
+    return {
+      async has(ref: string) {
+        return caps.get(sessionId)?.has(ref) ?? false;
+      },
+      async grant(ref: string) {
+        let refs = caps.get(sessionId);
+        if (!refs) {
+          refs = new Set<string>();
+          caps.set(sessionId, refs);
+        }
+        refs.add(ref);
+      },
+    };
+  }
   app.on(['GET', 'POST', 'DELETE'], '/mcp', async (c) => {
     const token = authenticateBearer(c, ctx);
     if (!token) {
@@ -102,16 +117,34 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
       }
       case 'tools/call': {
         const name = params?.name;
-        const adapterId = ctx.adapters
+        const adapter = ctx.adapters
           .ids()
-          .find((id) =>
-            ctx.adapters.get(id)?.manifest.exposedTools.some((tool) => tool.name === name),
-          );
-        if (name !== SCOPE_STATUS_TOOL.name && name !== SCOPE_SETUP_TOOL.name && !adapterId) {
+          .map((id) => ctx.adapters.get(id))
+          .find((entry) => entry?.manifest.exposedTools.some((tool) => tool.name === name));
+        const spec = adapter?.manifest.exposedTools.find((tool) => tool.name === name);
+        const gatewayTool = name === SCOPE_STATUS_TOOL.name || name === SCOPE_SETUP_TOOL.name;
+        const started = performance.now();
+        const ts = ctx.now();
+        const audit = (decision: 'ALLOW' | 'DENY', reasonCode: string, sessionId: string | null) =>
+          writeAuditLog(ctx.db, {
+            ts,
+            userId: token.userId,
+            sessionId,
+            adapterId: adapter?.manifest.id ?? 'gateway',
+            tool: gatewayTool ? name : (spec?.name ?? 'unknown'),
+            action: spec?.action ?? 'admin',
+            decision,
+            reasonCode,
+            latencyMs: Math.round(performance.now() - started),
+          });
+        const binding = sessions.resolve(request.params);
+        const session = binding ? sessions.lookup(token.userId, binding) : null;
+        if (!gatewayTool && !spec) {
+          audit('DENY', 'UNKNOWN_TOOL', session?.id ?? null);
           return c.json(rpcError(-32602, 'Unknown tool', id));
         }
-        const binding = sessions.resolve(request.params);
         if (!binding) {
+          audit('DENY', 'SESSION_REQUIRED', null);
           return respond({
             content: [
               {
@@ -125,6 +158,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         }
         if (name === SCOPE_SETUP_TOOL.name) {
           const ticket = issueBindTicket(ctx, token.userId, binding);
+          audit('ALLOW', 'BIND_TICKET_ISSUED', session?.id ?? null);
           return respond({
             content: [
               {
@@ -137,13 +171,12 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           });
         }
 
-        const session = sessions.lookup(token.userId, binding);
-        if (name !== SCOPE_STATUS_TOOL.name) {
-          if (
-            session?.status !== 'active' ||
-            !session.rules.some((rule) => rule.adapterId === adapterId)
-          ) {
+        if (adapter && spec) {
+          const rules =
+            session?.rules.filter((rule) => rule.adapterId === adapter.manifest.id) ?? [];
+          if (session?.status !== 'active' || !rules.length) {
             const ticket = issueBindTicket(ctx, token.userId, binding);
+            audit('DENY', 'SCOPE_NOT_CONFIGURED', session?.id ?? null);
             return respond({
               content: [
                 {
@@ -155,11 +188,22 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
               isError: true,
             });
           }
-          return respond({
-            content: [{ type: 'text', text: ACCESS_DENIED_OR_NOT_FOUND }],
-            isError: true,
-          });
+          return respond(
+            await runAdapterTool({
+              db: ctx.db,
+              now: ctx.now,
+              adapter,
+              toolName: spec.name,
+              args: isPlainObject(params?.arguments) ? params.arguments : {},
+              userId: token.userId,
+              sessionId: session.id,
+              rules,
+              transport: ctx.upstream.transport,
+              sessionCaps: bagFor(session.id),
+            }),
+          );
         }
+        audit('ALLOW', 'OK', session?.id ?? null);
         const status = {
           gateway: { status: 'ok', version: SERVER_INFO.version, mcpUrl: ctx.mcpResource },
           auth: { authenticated: true, clientId: token.clientId, scope: token.scope },
