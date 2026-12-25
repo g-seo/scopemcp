@@ -4,12 +4,23 @@ export * as schema from './db/schema.js';
 export { isPlainObject, validateSelector } from './selector.js';
 export {
   ANTHROPIC_SESSION_META_KEY,
+  hasHostSessionMeta,
+  isProfileSlug,
   OPENAI_SESSION_META_KEY,
+  PROFILE_SLUG,
   resolveSessionBinding,
   type SessionBinding,
   type SessionResolution,
   SessionResolver,
+  signedClientKey,
+  type WorkSessionBindingKind,
 } from './session-resolver.js';
+export {
+  SESSION_TOKEN_ARG,
+  SessionTokenSigner,
+  splitSessionTokenArg,
+  withSessionTokenArg,
+} from './session-token.js';
 export {
   ACCESS_DENIED_OR_NOT_FOUND,
   OPAQUE_ERROR,

@@ -4,6 +4,8 @@ import { Hono } from 'hono';
 import type { GatewayContext } from './app.js';
 import { rejectBearer, requireHumanSession } from './control-plane.js';
 
+import { profileResource } from './oauth.js';
+
 const { approvalRequests, auditLogs, sessionScopeRules, workSessions } = schema;
 
 export function registerSessionRoutes(app: Hono, ctx: GatewayContext) {
@@ -19,6 +21,7 @@ export function registerSessionRoutes(app: Hono, ctx: GatewayContext) {
         label: workSessions.label,
         bindingKind: workSessions.bindingKind,
         status: workSessions.status,
+        externalKey: workSessions.externalKey,
         createdAt: workSessions.createdAt,
         updatedAt: workSessions.updatedAt,
       })
@@ -41,7 +44,16 @@ export function registerSessionRoutes(app: Hono, ctx: GatewayContext) {
       else grouped.set(sessionId, [rule]);
     }
     return c.json({
-      sessions: sessions.map((session) => ({ ...session, rules: grouped.get(session.id) ?? [] })),
+      sessions: sessions.map(({ externalKey, ...session }) => ({
+        ...session,
+        ...(session.bindingKind === 'profile_url' && externalKey !== null
+          ? { profileUrl: profileResource(ctx, externalKey) }
+          : {}),
+        ...(session.bindingKind === 'signed_token'
+          ? { clientBound: externalKey !== session.id }
+          : {}),
+        rules: grouped.get(session.id) ?? [],
+      })),
     });
   });
 
@@ -90,12 +102,21 @@ export function registerSessionRoutes(app: Hono, ctx: GatewayContext) {
     const revoked = ctx.db.transaction(
       (tx) => {
         const now = ctx.now();
+        const owner = and(eq(workSessions.id, sessionId), eq(workSessions.userId, userId));
         const session = tx
-          .update(workSessions)
-          .set({ status: 'revoked', updatedAt: now })
-          .where(and(eq(workSessions.id, sessionId), eq(workSessions.userId, userId)))
+          .select({ bindingKind: workSessions.bindingKind })
+          .from(workSessions)
+          .where(owner)
+          .get();
+        if (!session) return false;
+        tx.update(workSessions)
+          .set({
+            status: 'revoked',
+            updatedAt: now,
+            ...(session.bindingKind === 'signed_token' ? { externalKey: sessionId } : {}),
+          })
+          .where(owner)
           .run();
-        if (session.changes !== 1) return false;
         tx.delete(sessionScopeRules)
           .where(
             and(eq(sessionScopeRules.sessionId, sessionId), eq(sessionScopeRules.userId, userId)),

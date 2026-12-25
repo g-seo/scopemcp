@@ -1,5 +1,6 @@
 import {
   type Database,
+  SessionTokenSigner,
   TokenVault,
   UpstreamConnector,
   UpstreamTransport,
@@ -11,6 +12,7 @@ import { readHumanSession, requireHumanSession } from './control-plane.js';
 
 export interface UpstreamServices {
   vault: TokenVault;
+  sessionTokens: SessionTokenSigner;
   transport: UpstreamTransport;
   connector: UpstreamConnector;
 }
@@ -31,6 +33,7 @@ export function createUpstreamServices({
   const vault = new TokenVault(db, vaultKeyring);
   return {
     vault,
+    sessionTokens: new SessionTokenSigner(vaultKeyring),
     transport: new UpstreamTransport({ vault, now, fetch }),
     connector: new UpstreamConnector({ db, vault, now, fetch, revocationTimeoutMs }),
   };

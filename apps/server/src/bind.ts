@@ -7,7 +7,7 @@ import {
   validateSelector,
 } from '@scopemcp/core';
 import { and, count, eq, gt, isNull, lte } from 'drizzle-orm';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import type { GatewayContext } from './app.js';
 import { adapterStatuses, readJson, requireHumanSession } from './control-plane.js';
 import { randomToken, sha256Hex } from './security.js';
@@ -96,6 +96,88 @@ export function parseRules(input: unknown[], selectorSchema: Record<string, unkn
   return rules;
 }
 
+export function parseSessionRules(ctx: GatewayContext, body: Record<string, unknown>) {
+  const adapter = typeof body.adapterId === 'string' ? ctx.adapters.get(body.adapterId) : undefined;
+  if (!adapter || !Array.isArray(body.rules) || body.rules.length < 1 || body.rules.length > 100) {
+    return { error: 'invalid_request' } as const;
+  }
+  const rules = parseRules(body.rules, adapter.manifest.selectorSchema);
+  if (!rules) return { error: 'invalid_selector' } as const;
+  return { adapterId: adapter.manifest.id, rules };
+}
+
+export async function browseAdapterScope(
+  c: Context,
+  ctx: GatewayContext,
+  userId: string,
+  adapterId: unknown,
+  url: unknown,
+) {
+  const adapter = typeof adapterId === 'string' ? ctx.adapters.get(adapterId) : undefined;
+  if (!adapter) return c.json({ error: 'invalid_request' }, 400);
+  try {
+    const upstream = ctx.upstream.transport.scopedInvoker({
+      adapter,
+      userId,
+      allowedActions: ['read'],
+    });
+    return c.json(await adapter.browseScope(upstream, { url }));
+  } catch (error) {
+    if (error instanceof Error && error.message === 'INVALID_SCOPE_INPUT') {
+      return c.json({ error: 'invalid_request' }, 400);
+    }
+    return c.json({ error: 'not_found' }, 404);
+  }
+}
+
+export function replaceSessionRules(
+  tx: Pick<Database, 'update' | 'delete' | 'insert'>,
+  {
+    userId,
+    sessionId,
+    adapterId,
+    rules,
+    now,
+    addedVia,
+  }: {
+    userId: string;
+    sessionId: string;
+    adapterId: string;
+    rules: NonNullable<ReturnType<typeof parseRules>>;
+    now: number;
+    addedVia: 'initial_bind' | 'ui_edit';
+  },
+) {
+  tx.update(approvalRequests)
+    .set({ status: 'EXPIRED', decidedAt: now })
+    .where(
+      and(
+        eq(approvalRequests.sessionId, sessionId),
+        eq(approvalRequests.userId, userId),
+        eq(approvalRequests.status, 'PENDING'),
+      ),
+    )
+    .run();
+  tx.delete(sessionScopeRules)
+    .where(and(eq(sessionScopeRules.sessionId, sessionId), eq(sessionScopeRules.userId, userId)))
+    .run();
+  tx.insert(sessionScopeRules)
+    .values(
+      rules.map((rule): typeof sessionScopeRules.$inferInsert => ({
+        ...rule,
+        id: randomUUID(),
+        userId,
+        sessionId,
+        adapterId,
+        selectorType: 'hierarchy',
+        actions: ['read'],
+        addedVia,
+        createdAt: now,
+      })),
+    )
+    .run();
+}
+
 export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
   const api = new Hono();
   const requireSession = requireHumanSession(ctx, { csrf: false });
@@ -118,36 +200,15 @@ export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
     const { userId } = c.get('humanSession');
     const ticket = checkTicket(ctx.db, body.ticket, userId, ctx.now());
     if (!('row' in ticket) || !ticket.row) return c.json({ error: ticket.error }, ticket.status);
-    try {
-      const upstream = ctx.upstream.transport.scopedInvoker({
-        adapter,
-        userId,
-        allowedActions: ['read'],
-      });
-      return c.json(await adapter.browseScope(upstream, { url: body.url }));
-    } catch (error) {
-      if (error instanceof Error && error.message === 'INVALID_SCOPE_INPUT') {
-        return c.json({ error: 'invalid_request' }, 400);
-      }
-      return c.json({ error: 'not_found' }, 404);
-    }
+    return browseAdapterScope(c, ctx, userId, adapter.manifest.id, body.url);
   });
 
   api.post('/api/bind', requireCsrf, async (c) => {
     const { body, response } = await readJson(c);
     if (response) return response;
-    const adapter =
-      typeof body.adapterId === 'string' ? ctx.adapters.get(body.adapterId) : undefined;
-    if (
-      !adapter ||
-      !Array.isArray(body.rules) ||
-      body.rules.length < 1 ||
-      body.rules.length > 100
-    ) {
-      return c.json({ error: 'invalid_request' }, 400);
-    }
-    const rules = parseRules(body.rules, adapter.manifest.selectorSchema);
-    if (!rules) return c.json({ error: 'invalid_selector' }, 400);
+    const parsed = parseSessionRules(ctx, body);
+    if ('error' in parsed) return c.json({ error: parsed.error }, 400);
+    const { adapterId, rules } = parsed;
 
     const { userId } = c.get('humanSession');
     const result = ctx.db.transaction(
@@ -189,36 +250,14 @@ export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
           .returning({ id: workSessions.id })
           .get();
 
-        tx.update(approvalRequests)
-          .set({ status: 'EXPIRED', decidedAt: now })
-          .where(
-            and(
-              eq(approvalRequests.sessionId, sessionId),
-              eq(approvalRequests.userId, userId),
-              eq(approvalRequests.status, 'PENDING'),
-            ),
-          )
-          .run();
-        tx.delete(sessionScopeRules)
-          .where(
-            and(eq(sessionScopeRules.sessionId, sessionId), eq(sessionScopeRules.userId, userId)),
-          )
-          .run();
-        tx.insert(sessionScopeRules)
-          .values(
-            rules.map((rule): typeof sessionScopeRules.$inferInsert => ({
-              ...rule,
-              id: randomUUID(),
-              userId,
-              sessionId,
-              adapterId: adapter.manifest.id,
-              selectorType: 'hierarchy',
-              actions: ['read'],
-              addedVia: 'initial_bind',
-              createdAt: now,
-            })),
-          )
-          .run();
+        replaceSessionRules(tx, {
+          userId,
+          sessionId,
+          adapterId,
+          rules,
+          now,
+          addedVia: 'initial_bind',
+        });
         return { ruleCount: rules.length, sessionId };
       },
       { behavior: 'immediate' },

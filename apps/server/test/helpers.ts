@@ -1,5 +1,11 @@
 import { notionAdapter } from '@scopemcp/adapter-notion';
-import { AdapterRegistry, loadVaultKeyring, openDatabase, schema } from '@scopemcp/core';
+import {
+  AdapterRegistry,
+  loadVaultKeyring,
+  openDatabase,
+  schema,
+  type VaultKeyring,
+} from '@scopemcp/core';
 import type { Hono } from 'hono';
 import { expect } from 'vitest';
 import type { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
@@ -29,8 +35,10 @@ export function makeApp({
   webDist = '.',
   notionMcpUrl,
   fetch,
+  vaultKeyring = loadVaultKeyring({ databasePath: dbPath }),
 }: {
   dbPath?: string;
+  vaultKeyring?: VaultKeyring;
   clock?: () => number;
   approvalTtlMs?: number;
   publicBaseUrl?: string;
@@ -39,7 +47,6 @@ export function makeApp({
   fetch?: typeof globalThis.fetch;
 } = {}) {
   const db = openDatabase(dbPath);
-  const vaultKeyring = loadVaultKeyring({ databasePath: dbPath });
   const upstream = createUpstreamServices({ db, vaultKeyring, now: clock, fetch });
   const sessionCaps = createSessionCaps();
   const app = createApp({
@@ -174,9 +181,21 @@ export type Tokens = {
 
 export async function obtainTokens(fetch: Fetcher, admin?: Awaited<ReturnType<typeof setupAdmin>>) {
   const human = admin ?? (await setupAdmin(fetch));
-  const client = await registerClient(fetch);
+  return tokensFor(fetch, human, `${BASE}/mcp`);
+}
+
+export async function tokensFor(
+  fetch: Fetcher,
+  human: Awaited<ReturnType<typeof setupAdmin>>,
+  resource: string | null,
+  registered?: Awaited<ReturnType<typeof registerClient>>,
+) {
+  const client = registered ?? (await registerClient(fetch));
   const keys = pkce();
-  const code = await approve(fetch, human, authorizeQuery(client, keys));
+  const params = authorizeQuery(client, keys);
+  if (resource === null) params.delete('resource');
+  else params.set('resource', resource);
+  const code = await approve(fetch, human, params);
   const response = await exchangeCode(fetch, client, code, keys.verifier);
   expect(response.status).toBe(200);
   return { client, admin: human, tokens: (await response.json()) as Tokens };
@@ -188,10 +207,20 @@ export function mcp(
   body: unknown,
   headers?: RequestInit['headers'],
 ) {
+  return mcpAt(fetch, '/mcp', token, body, headers);
+}
+
+export function mcpAt(
+  fetch: Fetcher,
+  path: string,
+  token: string,
+  body: unknown,
+  headers?: RequestInit['headers'],
+) {
   const requestHeaders = new Headers(headers);
   requestHeaders.set('Content-Type', 'application/json');
   requestHeaders.set('Authorization', `Bearer ${token}`);
-  return fetch('/mcp', { method: 'POST', headers: requestHeaders, body: JSON.stringify(body) });
+  return fetch(path, { method: 'POST', headers: requestHeaders, body: JSON.stringify(body) });
 }
 
 type TestApp = ReturnType<typeof makeApp>;
