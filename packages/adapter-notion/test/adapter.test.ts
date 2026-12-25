@@ -1,6 +1,12 @@
 import { notionAdapter } from '@scopemcp/adapter-notion';
 import { assertValidManifest } from '@scopemcp/adapter-sdk';
 import { describe, expect, it } from 'vitest';
+import {
+  createNotionWorkspace,
+  execute,
+  fixtureId,
+  scopeRule,
+} from './support/notion-workspace.js';
 
 describe('notionAdapter', () => {
   it('has a valid manifest that allows only the three read tools', () => {
@@ -12,21 +18,26 @@ describe('notionAdapter', () => {
     ]);
   });
 
-  it('denies calls without contacting the upstream while it is a skeleton', async () => {
-    let upstreamCalls = 0;
-    const outcome = await notionAdapter.executeTool({
-      toolName: 'notion_fetch',
-      args: { id: 'any' },
-      rules: [],
-      allowedActions: ['read'],
-      upstream: {
-        invoke: async () => {
-          upstreamCalls += 1;
-        },
-      },
-      sessionCaps: { has: async () => false, grant: async () => {} },
-    });
-    expect(outcome.decision).toBe('DENY');
-    expect(upstreamCalls).toBe(0);
+  it('denies unknown tools, invalid args and missing rules without contacting the upstream', async () => {
+    const ws = createNotionWorkspace([]);
+    const id = fixtureId(1);
+    const rules = [scopeRule(id)];
+    const invoke = ws.invoker();
+    expect(await execute(invoke, rules, 'unknown', { id })).toHaveProperty(
+      'reasonCode',
+      'UNKNOWN_TOOL',
+    );
+    expect(await execute(invoke, rules, 'notion_fetch', { id: 'invalid' })).toHaveProperty(
+      'reasonCode',
+      'INVALID_ARGS',
+    );
+    expect(
+      await execute(invoke, rules, 'notion_search', { query: 'x'.repeat(501) }),
+    ).toHaveProperty('reasonCode', 'INVALID_ARGS');
+    expect(await execute(invoke, [], 'notion_fetch', { id })).toHaveProperty(
+      'reasonCode',
+      'NO_SCOPE',
+    );
+    expect(ws.calls).toHaveLength(0);
   });
 });

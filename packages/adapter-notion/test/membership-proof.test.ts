@@ -1,0 +1,154 @@
+import { expect, it } from 'vitest';
+import { validRules, verifyMembership } from '../src/membership.js';
+import { notionUrl } from '../src/notion-format.js';
+import { createNotionWorkspace, fixtureId, scopeRule } from './support/notion-workspace.js';
+
+const [root, child, nested, db, row, outside, spoof, orphan, folder, folderChild, missing] =
+  Array.from({ length: 11 }, (_, index) => fixtureId(index + 1)) as [
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
+
+function workspace() {
+  return createNotionWorkspace([
+    {
+      id: root,
+      type: 'page',
+      title: 'Root',
+      body: `\`\`\`xml
+<page url="${notionUrl(spoof)}">Same title</page>
+\`\`\`
+<synced-block-reference><page url="${notionUrl(outside)}">Outside</page></synced-block-reference>`,
+    },
+    { id: child, type: 'page', title: 'Same title', parent: root },
+    { id: nested, type: 'page', title: 'Nested', parent: child },
+    { id: db, type: 'database', title: 'Database', parent: root, ancestorPath: true },
+    { id: row, type: 'page', title: 'Row', parent: db, ancestorPath: true },
+    { id: outside, type: 'page', title: 'Outside' },
+    {
+      id: spoof,
+      type: 'page',
+      title: 'Same title',
+      parent: root,
+      linked: false,
+      body: `<ancestor-path><parent-page url="${notionUrl(root)}"/></ancestor-path>`,
+    },
+    { id: orphan, type: 'page', title: 'Orphan', parent: missing },
+    { id: folder, type: 'folder', title: 'Folder', parent: root },
+    { id: folderChild, type: 'page', title: 'Inside folder', parent: folder },
+  ]);
+}
+
+it('proves direct roots and row ancestry with a single live fetch each', async () => {
+  const ws = workspace();
+  const rules = validRules([scopeRule(root.toUpperCase())]);
+  expect(await verifyMembership(ws.invoker(), rules, root)).toMatchObject({
+    reasonCode: 'ALLOW_DIRECT',
+    chain: [],
+  });
+  expect(await verifyMembership(ws.invoker(), rules, row)).toMatchObject({
+    reasonCode: 'ALLOW_ANCESTOR',
+    chain: [
+      { id: root, title: 'Root' },
+      { id: db, title: 'Database' },
+    ],
+  });
+  expect(ws.calls.map(({ args }) => args.id)).toEqual([root, row]);
+  expect(await verifyMembership(ws.invoker(), validRules([scopeRule(root, false)]), row)).toEqual({
+    deny: 'NO_ANCESTOR_MATCH',
+  });
+});
+
+it('proves nested structural links and rejects title/path spoofing, missing pages, and unrooted folders', async () => {
+  const ws = workspace();
+  const rules = validRules([scopeRule(root)]);
+  expect(await verifyMembership(ws.invoker(), rules, nested)).toMatchObject({
+    reasonCode: 'ALLOW_TOPDOWN',
+    chain: [{ id: root }, { id: child }],
+  });
+  expect(
+    await verifyMembership(ws.invoker(), rules, child, { pathHint: 'Root / Same title' }),
+  ).toHaveProperty('reasonCode', 'ALLOW_TOPDOWN');
+  for (const id of [outside, missing, spoof, orphan, folder, folderChild]) {
+    expect(
+      await verifyMembership(ws.invoker(), rules, id, { pathHint: 'Root / Same title' }),
+    ).toHaveProperty('deny');
+  }
+  expect(
+    await verifyMembership(ws.invoker(), validRules([scopeRule(folder, false, 'folder')]), folder),
+  ).toHaveProperty('reasonCode', 'ALLOW_DIRECT');
+});
+
+it('rejects a fetch whose URL identifies another document', async () => {
+  const upstream = {
+    invoke: async () => ({
+      content: [{ type: 'text', text: `<page url="${notionUrl(outside)}"><content/></page>` }],
+    }),
+  };
+  expect(await verifyMembership(upstream, validRules([scopeRule(root)]), root)).toEqual({
+    deny: 'ID_MISMATCH',
+  });
+});
+
+it('bounds traversal at depth 10 and 20 ancestor fetches, with a hint only changing search order', async () => {
+  const depths = createNotionWorkspace(
+    Array.from({ length: 12 }, (_, n) => ({
+      id: fixtureId(n + 100),
+      type: 'page',
+      title: `Depth ${n}`,
+      parent: n ? fixtureId(n + 99) : undefined,
+    })),
+  );
+  const depthRules = validRules([scopeRule(fixtureId(100))]);
+  expect(await verifyMembership(depths.invoker(), depthRules, fixtureId(110))).toHaveProperty(
+    'reasonCode',
+    'ALLOW_TOPDOWN',
+  );
+  expect(await verifyMembership(depths.invoker(), depthRules, fixtureId(111))).toEqual({
+    deny: 'UNPROVABLE',
+  });
+  const branches = Array.from({ length: 25 }, (_, n) => ({
+    id: fixtureId(n + 200),
+    type: 'page' as const,
+    title: `Branch ${n}`,
+    parent: root,
+  }));
+  const ws = createNotionWorkspace([
+    { id: root, type: 'page', title: 'Root' },
+    ...branches,
+    { id: nested, type: 'page', title: 'Nested', parent: fixtureId(224) },
+  ]);
+  const rules = validRules([scopeRule(root)]);
+  expect(await verifyMembership(ws.invoker(), rules, nested)).toEqual({ deny: 'UNPROVABLE' });
+  expect(ws.calls).toHaveLength(21);
+  expect(
+    await verifyMembership(ws.invoker(), rules, nested, { pathHint: 'Root / Branch 24 / Nested' }),
+  ).toHaveProperty('reasonCode', 'ALLOW_TOPDOWN');
+  expect(ws.calls.slice(21)).toHaveLength(3);
+});
+
+it.each(['move', 'remove', 'revoke'] as const)(
+  'checks live membership again after %s',
+  async (change) => {
+    const ws = workspace();
+    const rules = validRules([scopeRule(root)]);
+    expect(await verifyMembership(ws.invoker(), rules, nested)).toHaveProperty(
+      'reasonCode',
+      'ALLOW_TOPDOWN',
+    );
+    const count = ws.calls.length;
+    ws[change](nested, outside);
+    expect(await verifyMembership(ws.invoker(), rules, nested)).toHaveProperty('deny');
+    expect(ws.calls.length).toBeGreaterThan(count);
+    expect(ws.calls[count]?.args).toEqual({ id: nested });
+  },
+);
