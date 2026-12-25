@@ -16,6 +16,58 @@ import {
 const { users, webUiSessions, upstreamCredentials } = schema;
 const SESSION_COOKIE = 'scopemcp_session';
 const WEB_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_EMAIL_LIMIT = 10;
+const LOGIN_GLOBAL_LIMIT = 200;
+
+function createLoginLimiter(now: () => number) {
+  type Attempt = { at: number; pending: boolean };
+  const byEmail = new Map<string, Attempt[]>();
+  let global: Attempt[] = [];
+  const prune = (attempts: Attempt[], time: number) =>
+    attempts.filter(({ at }) => at > time - LOGIN_WINDOW_MS);
+  function retryAfter(attempts: Attempt[], limit: number, time: number) {
+    const oldest = attempts[attempts.length - limit];
+    return oldest ? Math.max(1, Math.ceil((oldest.at + LOGIN_WINDOW_MS - time) / 1000)) : 0;
+  }
+  return {
+    globalWait() {
+      const time = now();
+      global = prune(global, time);
+      return retryAfter(global, LOGIN_GLOBAL_LIMIT, time);
+    },
+    tryReserve(email: string) {
+      const time = now();
+      global = prune(global, time);
+      for (const [key, attempts] of byEmail) {
+        const latest = attempts.at(-1);
+        if (latest && latest.at <= time - LOGIN_WINDOW_MS) byEmail.delete(key);
+      }
+      const attempts = prune(byEmail.get(email) ?? [], time);
+      const wait = Math.max(
+        retryAfter(global, LOGIN_GLOBAL_LIMIT, time),
+        retryAfter(attempts, LOGIN_EMAIL_LIMIT, time),
+      );
+      if (wait > 0) return { wait } as const;
+      const attempt = { at: time, pending: true };
+      global.push(attempt);
+      attempts.push(attempt);
+      byEmail.set(email, attempts);
+      return { attempt } as const;
+    },
+    succeeded(email: string, attempt: Attempt) {
+      global = global.filter((entry) => entry !== attempt);
+      const pending = byEmail.get(email)?.filter((entry) => entry.pending && entry !== attempt);
+      if (pending?.length) byEmail.set(email, pending);
+      else byEmail.delete(email);
+    },
+  };
+}
+
+function loginRateLimited(c: Context, wait: number) {
+  c.header('Retry-After', String(wait));
+  return c.json({ error: 'rate_limited' }, 429);
+}
 
 type HumanSession = Pick<
   typeof webUiSessions.$inferSelect,
@@ -137,6 +189,7 @@ export function adapterStatuses(ctx: GatewayContext, userId: string) {
 
 export function registerControlPlane(app: Hono, ctx: GatewayContext) {
   const api = new Hono<ControlPlaneEnv>();
+  const limiter = createLoginLimiter(ctx.now);
   const hasUsers = () => Boolean(ctx.db.select({ id: users.id }).from(users).limit(1).get());
   const requireSession = requireHumanSession(ctx, { csrf: false });
 
@@ -170,16 +223,23 @@ export function registerControlPlane(app: Hono, ctx: GatewayContext) {
 
   api.post('/api/login', async (c) => {
     c.header('Cache-Control', 'no-store');
+    const globalWait = limiter.globalWait();
+    if (globalWait > 0) return loginRateLimited(c, globalWait);
     const { body, response } = await readJson(c);
     if (response) return response;
     const input = credentials(body);
     if (!input) return c.json({ error: 'invalid_credentials' }, 401);
+    // Reserve before asynchronous password verification to bound concurrent scrypt calls.
+    const { wait, attempt } = limiter.tryReserve(input.email);
+    if (!attempt) return loginRateLimited(c, wait);
     const user = ctx.db.select().from(users).where(eq(users.email, input.email)).get();
     const valid = await verifyPassword(
       input.password,
       user?.passwordHash ?? (await DUMMY_PASSWORD_HASH()),
     );
+    attempt.pending = false;
     if (!user || !valid) return c.json({ error: 'invalid_credentials' }, 401);
+    limiter.succeeded(input.email, attempt);
     createHumanSession(c, ctx, user.id);
     return c.json({ user: { id: user.id, email: user.email } });
   });

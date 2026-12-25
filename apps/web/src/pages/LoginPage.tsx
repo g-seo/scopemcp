@@ -25,6 +25,7 @@ export function LoginPage() {
         body: { email: fields.get('email'), password: fields.get('password') },
       });
       if (status === 200) window.location.assign(nextPath());
+      else if (status === 429) setError('로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.');
       else setError('이메일 또는 비밀번호를 확인해 주세요.');
     } catch {
       setError('서버에 연결할 수 없습니다.');

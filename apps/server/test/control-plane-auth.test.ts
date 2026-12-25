@@ -14,9 +14,11 @@ import {
 
 describe('control plane authentication', () => {
   let app: ReturnType<typeof makeApp>;
+  let now: number;
 
   beforeEach(() => {
-    app = makeApp();
+    now = Date.now();
+    app = makeApp({ clock: () => now });
   });
   afterEach(() => app.db.$client.close());
 
@@ -104,6 +106,56 @@ describe('control plane authentication', () => {
       mcpUrl: `${BASE}/mcp`,
       adapters: [{ id: 'notion', displayName: 'Notion', status: 'not_connected' }],
     });
+  });
+
+  function login(input: typeof ADMIN, ip: number) {
+    const request = json(input);
+    const headers = new Headers(request.headers);
+    headers.set('X-Forwarded-For', `203.0.113.${ip}`);
+    return app.fetch('/api/login', { ...request, headers });
+  }
+
+  async function expectRateLimited(response: Response) {
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({ error: 'rate_limited' });
+    const retryAfter = response.headers.get('Retry-After');
+    expect(retryAfter).toMatch(/^\d+$/);
+    expect(Number(retryAfter)).toBeGreaterThanOrEqual(1);
+    expect(Number(retryAfter)).toBeLessThanOrEqual(900);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.has('Set-Cookie')).toBe(false);
+  }
+
+  it('rate limits failed logins per email without trusting X-Forwarded-For', async () => {
+    await setupAdmin(app.fetch);
+    const wrong = { ...ADMIN, password: 'incorrect password' };
+    for (let i = 1; i <= 9; i++) expect((await login(wrong, i)).status).toBe(401);
+    expect((await login(ADMIN, 10)).status).toBe(200);
+    for (let i = 11; i <= 20; i++) expect((await login(wrong, i)).status).toBe(401);
+    await expectRateLimited(await login({ ...ADMIN, email: ' ADMIN@EXAMPLE.COM ' }, 21));
+    expect(await app.db.$count(schema.webUiSessions)).toBe(2);
+    expect((await login({ ...wrong, email: 'unknown@example.com' }, 22)).status).toBe(401);
+    now += 15 * 60 * 1000;
+    expect((await login(ADMIN, 23)).status).toBe(200);
+  });
+
+  it('caps failed logins globally including unknown emails', { timeout: 60_000 }, async () => {
+    await setupAdmin(app.fetch);
+    for (let start = 0; start < 200; start += 20) {
+      const responses = await Promise.all(
+        Array.from({ length: 20 }, (_, index) => {
+          const i = start + index + 1;
+          return login({ email: `unknown${i}@example.com`, password: 'incorrect password' }, i);
+        }),
+      );
+      expect(responses.map(({ status }) => status)).toEqual(Array(20).fill(401));
+    }
+    await expectRateLimited(await login(ADMIN, 201));
+    await expectRateLimited(await login({ ...ADMIN, email: 'unknown201@example.com' }, 202));
+    await expectRateLimited(await app.fetch('/api/login', { method: 'POST', body: 'text' }));
+    expect(await app.db.$count(schema.webUiSessions)).toBe(1);
+    now += 15 * 60 * 1000;
+    expect((await login(ADMIN, 203)).status).toBe(200);
   });
 
   it('requires the session CSRF token for logout and invalidates the cookie', async () => {
