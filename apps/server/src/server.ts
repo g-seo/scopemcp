@@ -1,19 +1,36 @@
 import { serve } from '@hono/node-server';
 import { notionAdapter } from '@scopemcp/adapter-notion';
-import { AdapterRegistry, type Database, openDatabase } from '@scopemcp/core';
+import {
+  AdapterRegistry,
+  type Database,
+  loadVaultKeyring,
+  openDatabase,
+  type VaultKeyring,
+} from '@scopemcp/core';
 import { createApp } from './app.js';
 import type { Config } from './config.js';
+import { createUpstreamServices } from './upstream.js';
 
 export async function startServer(
-  config: Pick<Config, 'host' | 'port' | 'databasePath' | 'webDist' | 'publicBaseUrl'>,
+  config: Pick<
+    Config,
+    'host' | 'port' | 'databasePath' | 'webDist' | 'publicBaseUrl' | 'notionMcpUrl'
+  >,
   {
     now,
+    vaultKeyring,
     adapters = new AdapterRegistry([notionAdapter]),
-  }: { now?: () => number; adapters?: AdapterRegistry } = {},
+  }: { now?: () => number; adapters?: AdapterRegistry; vaultKeyring?: VaultKeyring } = {},
 ): Promise<{ url: string; db: Database; close(): Promise<void> }> {
   const db = openDatabase(config.databasePath);
   try {
-    const app = createApp({ ...config, db, adapters, now });
+    const upstream = createUpstreamServices({
+      db,
+      now,
+      vaultKeyring:
+        vaultKeyring ?? loadVaultKeyring({ databasePath: config.databasePath, env: process.env }),
+    });
+    const app = createApp({ ...config, db, adapters, now, upstream });
     return await new Promise((resolve, reject) => {
       const server = serve(
         { fetch: app.fetch, hostname: config.host, port: config.port },

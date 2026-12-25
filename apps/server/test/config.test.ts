@@ -35,3 +35,24 @@ describe('publicBaseUrl', () => {
     expect(() => loadConfig({ PUBLIC_BASE_URL })).toThrow(/PUBLIC_BASE_URL/);
   });
 });
+
+describe('notionMcpUrl', () => {
+  it('leaves the adapter default in place when unset', () => {
+    expect(loadConfig({}).notionMcpUrl).toBeUndefined();
+  });
+
+  it.each(['https://mcp.notion.com/mcp', 'http://127.0.0.1:9999/mcp', 'http://[::1]:9999/mcp'])(
+    'accepts %s',
+    (url) => expect(loadConfig({ NOTION_MCP_URL: ` ${url} ` }).notionMcpUrl).toBe(url),
+  );
+
+  it.each([
+    'http://example.com/mcp',
+    'ftp://x',
+    'not a url',
+    'https://user@x/mcp',
+    'https://x/mcp#',
+  ])('rejects %s', (NOTION_MCP_URL) =>
+    expect(() => loadConfig({ NOTION_MCP_URL })).toThrow(/NOTION_MCP_URL/),
+  );
+});

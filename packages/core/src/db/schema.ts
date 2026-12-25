@@ -196,3 +196,17 @@ export const auditLogs = sqliteTable(
     index('idx_audit_session_ts').on(t.sessionId, desc(t.ts)),
   ],
 );
+
+export const upstreamOauthStates = sqliteTable(
+  'upstream_oauth_states',
+  {
+    stateHash: text('state_hash').primaryKey(),
+    userId: userId(),
+    adapterId: text('adapter_id').notNull(),
+    keyId: text('key_id').notNull(),
+    encryptedBlob: text('encrypted_blob').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('idx_upstream_oauth_states_user').on(t.userId, t.adapterId)],
+);

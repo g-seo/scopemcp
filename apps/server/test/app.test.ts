@@ -1,9 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AdapterRegistry, type Database, openDatabase } from '@scopemcp/core';
+import { AdapterRegistry, type Database, loadVaultKeyring, openDatabase } from '@scopemcp/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
+import { createUpstreamServices } from '../src/upstream.js';
 import { BASE } from './helpers.js';
 
 describe('createApp', () => {
@@ -19,7 +20,17 @@ describe('createApp', () => {
     writeFileSync(join(webDist, 'assets', 'app.js'), 'export {};');
     writeFileSync(join(dir, 'secret.txt'), 'outside web root');
     db = openDatabase(':memory:');
-    app = createApp({ db, webDist, publicBaseUrl: BASE, adapters: new AdapterRegistry() });
+    const upstream = createUpstreamServices({
+      db,
+      vaultKeyring: loadVaultKeyring({ databasePath: ':memory:' }),
+    });
+    app = createApp({
+      db,
+      webDist,
+      publicBaseUrl: BASE,
+      adapters: new AdapterRegistry(),
+      upstream,
+    });
   });
 
   afterEach(() => {

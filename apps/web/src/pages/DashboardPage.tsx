@@ -39,6 +39,38 @@ export function DashboardPage() {
     load().catch(() => setError('게이트웨이 정보를 불러올 수 없습니다.'));
   }, []);
 
+  async function updateConnection(adapterId: string, action: 'connect' | 'disconnect') {
+    if (!session) return;
+    setBusy(true);
+    setError('');
+    const url = new URL(window.location.href);
+    url.searchParams.delete('connected');
+    url.searchParams.delete('connect_error');
+    window.history.replaceState(null, '', url);
+    try {
+      const response = await api<{ authorizationUrl: string }>(
+        `/api/adapters/${encodeURIComponent(adapterId)}/${action}`,
+        { method: 'POST', csrfToken: session.csrfToken },
+      );
+      if (response.status !== 200) throw new Error();
+      if (action === 'connect') {
+        window.location.assign(response.data.authorizationUrl);
+      } else {
+        const updated = await api<Status>('/api/status');
+        if (updated.status !== 200) throw new Error();
+        setStatus(updated.data);
+      }
+    } catch {
+      setError(
+        action === 'connect'
+          ? '연결하지 못했습니다. 다시 시도하세요.'
+          : '연결을 해제하지 못했습니다.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function logout() {
     if (!session) return;
     setBusy(true);
@@ -54,9 +86,12 @@ export function DashboardPage() {
     }
   }
 
+  const query = new URLSearchParams(window.location.search);
   return (
     <main>
       <h1>ScopeMCP</h1>
+      {query.has('connected') && <p role="status">연결되었습니다.</p>}
+      {query.has('connect_error') && <p role="alert">연결하지 못했습니다. 다시 시도하세요.</p>}
       {error && <p role="alert">{error}</p>}
       {!session && !error && <p role="status">확인 중</p>}
       {session && (
@@ -81,7 +116,32 @@ export function DashboardPage() {
           <ul>
             {status.adapters.map((adapter) => (
               <li key={adapter.id}>
-                {adapter.displayName} · {adapterStatusLabels[adapter.status] ?? adapter.status}
+                {adapter.displayName} · {adapterStatusLabels[adapter.status] ?? adapter.status}{' '}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => updateConnection(adapter.id, 'connect')}
+                >
+                  {adapter.status === 'not_connected' ? '연결' : '다시 연결'}
+                </button>
+                {adapter.status !== 'not_connected' && (
+                  <>
+                    {' '}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => updateConnection(adapter.id, 'disconnect')}
+                    >
+                      연결 해제
+                    </button>
+                    {adapter.id === 'notion' && (
+                      <p>
+                        연결을 해제해도 Notion에는 연결이 남아 있습니다. Notion 설정 &gt; 연결에서
+                        ScopeMCP를 제거하세요.
+                      </p>
+                    )}
+                  </>
+                )}
               </li>
             ))}
           </ul>

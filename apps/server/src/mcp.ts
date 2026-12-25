@@ -10,6 +10,7 @@ const { workSessions, sessionScopeRules } = schema;
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const SERVER_INFO = { name: 'scopemcp', version: '0.0.0' };
 const CAPABILITIES = { tools: { listChanged: false } };
+const ACCESS_DENIED_OR_NOT_FOUND = 'ACCESS_DENIED_OR_NOT_FOUND';
 const SCOPE_STATUS_TOOL = {
   name: 'scope_status',
   description: 'Check the gateway, adapter connections, and scope binding for this conversation.',
@@ -109,11 +110,28 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
       }
       case 'ping':
         return respond({});
-      case 'tools/list':
-        return respond({ tools: [SCOPE_STATUS_TOOL] });
+      case 'tools/list': {
+        const exposed = adapterStatuses(ctx, token.userId)
+          .filter(({ status }) => status === 'active')
+          .flatMap(({ id }) => ctx.adapters.get(id)?.manifest.exposedTools ?? [])
+          .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+        return respond({ tools: [SCOPE_STATUS_TOOL, ...exposed] });
+      }
       case 'tools/call': {
-        if (params?.name !== SCOPE_STATUS_TOOL.name)
-          return c.json(rpcError(-32602, 'Unknown tool', id));
+        if (params?.name !== SCOPE_STATUS_TOOL.name) {
+          const adapterTool = ctx.adapters
+            .ids()
+            .some((adapterId) =>
+              ctx.adapters
+                .get(adapterId)
+                ?.manifest.exposedTools.some(({ name }) => name === params?.name),
+            );
+          if (!adapterTool) return c.json(rpcError(-32602, 'Unknown tool', id));
+          return respond({
+            content: [{ type: 'text', text: ACCESS_DENIED_OR_NOT_FOUND }],
+            isError: true,
+          });
+        }
         const status = {
           gateway: { status: 'ok', version: SERVER_INFO.version, mcpUrl: ctx.mcpResource },
           auth: { authenticated: true, clientId: token.clientId, scope: token.scope },

@@ -13,6 +13,8 @@ coverage/
 *.db
 *.db-shm
 *.db-wal
+*.vault.key
+*.vault.key.*
 
 # Local verification work. It contains real workspace identifiers: do not publish.
 /spikes/

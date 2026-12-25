@@ -6,6 +6,7 @@ import { cors } from 'hono/cors';
 import { registerControlPlane } from './control-plane.js';
 import { registerMcp } from './mcp.js';
 import { registerOAuth } from './oauth.js';
+import { registerUpstreamRoutes, type UpstreamServices } from './upstream.js';
 
 export interface AppDependencies {
   db: Database;
@@ -14,9 +15,14 @@ export interface AppDependencies {
   publicBaseUrl: string;
   adapters: AdapterRegistry;
   now?: () => number;
+  upstream: UpstreamServices;
+  notionMcpUrl?: string;
 }
 
-export type GatewayContext = Required<Omit<AppDependencies, 'webDist'>> & { mcpResource: string };
+export type GatewayContext = Required<Omit<AppDependencies, 'webDist' | 'notionMcpUrl'>> & {
+  mcpResource: string;
+  notionMcpUrl?: string;
+};
 
 export function createApp({
   db,
@@ -24,6 +30,8 @@ export function createApp({
   publicBaseUrl,
   adapters,
   now = Date.now,
+  upstream,
+  notionMcpUrl,
 }: AppDependencies): Hono {
   const ctx: GatewayContext = {
     db,
@@ -31,6 +39,8 @@ export function createApp({
     mcpResource: `${publicBaseUrl}/mcp`,
     adapters,
     now,
+    upstream,
+    notionMcpUrl,
   };
   const app = new Hono();
 
@@ -54,6 +64,7 @@ export function createApp({
     app.use(path, protocolCors);
   }
   registerControlPlane(app, ctx);
+  registerUpstreamRoutes(app, ctx);
   registerOAuth(app, ctx);
   registerMcp(app, ctx);
 

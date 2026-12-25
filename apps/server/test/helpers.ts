@@ -1,9 +1,10 @@
 import { notionAdapter } from '@scopemcp/adapter-notion';
-import { AdapterRegistry, openDatabase } from '@scopemcp/core';
+import { AdapterRegistry, loadVaultKeyring, openDatabase } from '@scopemcp/core';
 import type { Hono } from 'hono';
 import { expect } from 'vitest';
 import { createApp } from '../src/app.js';
 import { pkceChallengeS256, randomToken } from '../src/security.js';
+import { createUpstreamServices } from '../src/upstream.js';
 
 export type Fetcher = (path: string, init?: RequestInit) => Promise<Response>;
 export const BASE = 'http://127.0.0.1:3000';
@@ -24,21 +25,29 @@ export function makeApp({
   clock,
   publicBaseUrl = BASE,
   webDist = '.',
+  notionMcpUrl,
+  fetch,
 }: {
   dbPath?: string;
   clock?: () => number;
   publicBaseUrl?: string;
   webDist?: string;
+  notionMcpUrl?: string;
+  fetch?: typeof globalThis.fetch;
 } = {}) {
   const db = openDatabase(dbPath);
+  const vaultKeyring = loadVaultKeyring({ databasePath: dbPath });
+  const upstream = createUpstreamServices({ db, vaultKeyring, now: clock, fetch });
   const app = createApp({
     db,
     publicBaseUrl,
     adapters: new AdapterRegistry([notionAdapter]),
     webDist,
     now: clock,
+    notionMcpUrl,
+    upstream,
   });
-  return { db, fetch: appFetcher(app) };
+  return { db, fetch: appFetcher(app), upstream };
 }
 
 export function json(body: unknown): RequestInit {
