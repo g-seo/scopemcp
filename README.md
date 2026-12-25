@@ -5,7 +5,8 @@ separately for each conversation. You choose the pages or folders for a conversa
 agent can then search and read only those, live from the original service.
 
 > **Status:** early development. The gateway supports OAuth 2.1 client connections and
-> the `scope_status` MCP tool. Notion data access is planned for later Stage 1a issues.
+> the `scope_status` MCP tool. You can connect a Notion account from the dashboard.
+> Notion data access is planned for later Stage 1a issues.
 
 ```text
 Claude / ChatGPT -> ScopeMCP (OAuth 2.1 + policy gateway) -> Notion MCP / Google Drive MCP
@@ -49,6 +50,22 @@ On first run, open `/ui/setup` to create the admin account. The MCP endpoint is
 `PUBLIC_BASE_URL` to your public HTTPS origin for remote clients such as Claude.
 To change the settings, copy [.env.example](.env.example) to `.env`.
 
+### Notion connection
+
+ScopeMCP encrypts Notion credentials in SQLite. By default it creates a 32-byte key at
+`<DATABASE_PATH>.vault.key` with mode `0600` and reuses it across restarts. Back up the key
+with the database. If the key is lost, reconnect Notion.
+
+To supply your own key, set `VAULT_MASTER_KEY` to 32 bytes encoded as base64 or hex, or
+set `VAULT_MASTER_KEY_FILE` to a file containing the raw or encoded key. To rotate keys,
+set the new key and a new `VAULT_KEY_ID`, then list old keys in `VAULT_PREVIOUS_KEYS` as
+`keyId:base64,...`. Credentials are encrypted with the current key on the next save or
+refresh.
+
+`NOTION_MCP_URL` overrides `https://mcp.notion.com/mcp`, for example to use a local mock.
+In development, set `PUBLIC_BASE_URL=http://127.0.0.1:5173` and open the dashboard on
+that origin so the OAuth callback returns through Vite's API proxy.
+
 ### Docker
 
 ```sh
@@ -60,13 +77,18 @@ volume.
 
 ### Layout
 
-| Path                      | Content                                            |
-| ------------------------- | -------------------------------------------------- |
-| `packages/adapter-sdk`    | Contract between the core and the service adapters |
-| `packages/core`           | Adapter registry, database schema and migrations   |
-| `packages/adapter-notion` | Notion adapter (skeleton, denies every call)       |
-| `apps/server`             | Gateway server                                     |
-| `apps/web`                | Control plane web UI                               |
+| Path                      | Content                                                        |
+| ------------------------- | -------------------------------------------------------------- |
+| `packages/adapter-sdk`    | Contract between the core and the service adapters             |
+| `packages/core`           | Adapter registry, database, token vault and upstream transport |
+| `packages/adapter-notion` | Notion adapter (skeleton, denies every call)                   |
+| `apps/server`             | Gateway server                                                 |
+| `apps/web`                | Control plane web UI                                           |
+
+## Post-merge manual checklist
+
+- Connect and disconnect a real Notion account in the ScopeMCP dashboard. Then remove
+  ScopeMCP under Notion Settings > Connections.
 
 ## Documents
 

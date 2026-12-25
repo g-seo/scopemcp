@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { upstreamUrl } from '@scopemcp/core';
 
 export interface Config {
   host: string;
@@ -7,6 +8,7 @@ export interface Config {
   databasePath: string;
   webDist: string;
   publicBaseUrl: string;
+  notionMcpUrl?: string;
 }
 
 export function normalizeAdvertisedHost(host: string): string {
@@ -39,7 +41,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const host = env.HOST || '127.0.0.1';
   const publicBaseUrl = env.PUBLIC_BASE_URL?.trim();
+  const notionMcpUrl = env.NOTION_MCP_URL?.trim();
+  if (notionMcpUrl !== undefined) {
+    try {
+      upstreamUrl(notionMcpUrl);
+    } catch {
+      throw new Error(
+        'NOTION_MCP_URL must be an HTTPS URL or an HTTP loopback URL without credentials or a fragment',
+      );
+    }
+  }
   return {
+    notionMcpUrl,
     host,
     port,
     publicBaseUrl: publicBaseUrl
