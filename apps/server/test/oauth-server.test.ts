@@ -57,7 +57,9 @@ describe('OAuth server', () => {
   it.each([
     { grant_types: ['client_credentials'] },
     { response_types: ['token'] },
-    { token_endpoint_auth_method: 'client_secret_basic' },
+    { token_endpoint_auth_method: 'private_key_jwt' },
+    { token_endpoint_auth_method: 'client_secret_jwt' },
+    { token_endpoint_auth_method: 7 },
   ])('rejects unsupported client metadata %j', async (metadata) => {
     const response = await app.fetch(
       '/register',
@@ -66,6 +68,19 @@ describe('OAuth server', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'invalid_client_metadata' });
     expect(await app.db.$count(schema.oauthClients)).toBe(0);
+  });
+
+  it('rejects a secret for a public client without consuming its code', async () => {
+    const admin = await setupAdmin(app.fetch);
+    const client = await registerClient(app.fetch);
+    const keys = pkce();
+    const code = await approve(app.fetch, admin, authorizeQuery(client, keys));
+    const rejected = await exchangeCode(app.fetch, client, code, keys.verifier, {
+      client_secret: 'unexpected',
+    });
+    expect(rejected.status).toBe(401);
+    expect(await rejected.json()).toEqual({ error: 'invalid_client' });
+    expect((await exchangeCode(app.fetch, client, code, keys.verifier)).status).toBe(200);
   });
 
   it.each([

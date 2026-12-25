@@ -14,6 +14,7 @@ const AUTH_CODE_TTL_MS = 300_000;
 const SCOPE = 'mcp';
 const GRANT_TYPES = ['authorization_code', 'refresh_token'];
 const RESPONSE_TYPES = ['code'];
+const TOKEN_AUTH_METHODS = ['none', 'client_secret_post', 'client_secret_basic'] as const;
 const PUBLIC_HOSTS = ['claude.ai', 'chatgpt.com', 'chat.openai.com'];
 const LOCAL_HOSTS = ['localhost', '127.0.0.1'];
 
@@ -170,6 +171,61 @@ function matchesCode(
   );
 }
 
+type ClientAuthentication =
+  | { client: typeof oauthClients.$inferSelect }
+  | { status: 400 | 401; error: 'invalid_request' | 'invalid_client'; basic: boolean };
+
+function authenticateClient(
+  c: Context,
+  params: URLSearchParams,
+  ctx: GatewayContext,
+): ClientAuthentication {
+  const authorization = c.req.header('Authorization');
+  const basic = /^Basic(?:\s|$)/i.test(authorization ?? '');
+  const invalidClient = { status: 401, error: 'invalid_client', basic } as const;
+  let clientId = params.get('client_id');
+  let secret = params.get('client_secret');
+  let method = params.has('client_secret') ? 'client_secret_post' : 'none';
+
+  if (authorization !== undefined) {
+    const encoded = /^Basic +([A-Za-z0-9+/]+={0,2})$/i.exec(authorization)?.[1];
+    if (!encoded) return invalidClient;
+    const bytes = Buffer.from(encoded, 'base64');
+    const canonical = bytes.toString('base64');
+    if (encoded !== canonical && encoded !== canonical.replace(/=+$/, '')) return invalidClient;
+    try {
+      const credentials = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+      const separator = credentials.indexOf(':');
+      if (separator < 0) return invalidClient;
+      const basicId = decodeURIComponent(credentials.slice(0, separator).replace(/\+/g, ' '));
+      const basicSecret = decodeURIComponent(credentials.slice(separator + 1).replace(/\+/g, ' '));
+      if (params.has('client_secret') || (clientId !== null && clientId !== basicId)) {
+        return { status: 400, error: 'invalid_request', basic };
+      }
+      clientId = basicId;
+      secret = basicSecret;
+      method = 'client_secret_basic';
+    } catch {
+      return invalidClient;
+    }
+  }
+
+  if (!clientId) return invalidClient;
+  const client = ctx.db
+    .select()
+    .from(oauthClients)
+    .where(eq(oauthClients.clientId, clientId))
+    .get();
+  if (!client || client.authMethod !== method) return invalidClient;
+  if (
+    method !== 'none' &&
+    (!secret || !client.clientSecretHash || !safeEqual(sha256Hex(secret), client.clientSecretHash))
+  ) {
+    return invalidClient;
+  }
+  return { client };
+}
+
 export function authenticateBearer(c: Context, ctx: GatewayContext): Token | null {
   const token = /^Bearer +([^\s,]+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
   if (!token) return null;
@@ -211,13 +267,14 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
       response_types_supported: RESPONSE_TYPES,
       grant_types_supported: GRANT_TYPES,
       code_challenge_methods_supported: ['S256'],
-      token_endpoint_auth_methods_supported: ['none'],
+      token_endpoint_auth_methods_supported: TOKEN_AUTH_METHODS,
       scopes_supported: [SCOPE],
       authorization_response_iss_parameter_supported: true,
     }),
   );
 
   app.post('/register', async (c) => {
+    c.header('Cache-Control', 'no-store');
     const { body, response } = await readJson(c);
     if (response) return response;
     const {
@@ -232,14 +289,17 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
       !redirectUris.every((uri) => typeof uri === 'string' && isAllowedRedirectUri(uri))
     )
       return c.json({ error: 'invalid_redirect_uri' }, 400);
+    const requestedMethod = body.token_endpoint_auth_method ?? 'none';
+    const authMethod = TOKEN_AUTH_METHODS.find((method) => method === requestedMethod);
     if (
       (grantTypes !== undefined && !isSupportedList(grantTypes, GRANT_TYPES)) ||
       (responseTypes !== undefined && !isSupportedList(responseTypes, RESPONSE_TYPES)) ||
-      (body.token_endpoint_auth_method !== undefined && body.token_endpoint_auth_method !== 'none')
+      !authMethod
     )
       return c.json({ error: 'invalid_client_metadata' }, 400);
 
     const clientId = randomUUID();
+    const clientSecret = authMethod === 'none' ? null : `smcp_cs_${randomToken()}`;
     const clientName =
       typeof body.client_name === 'string' ? body.client_name.slice(0, 200) : 'MCP client';
     const createdAt = ctx.now();
@@ -249,8 +309,8 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
         clientId,
         clientName,
         redirectUris,
-        authMethod: 'none',
-        clientSecretHash: null,
+        authMethod,
+        clientSecretHash: clientSecret ? sha256Hex(clientSecret) : null,
         createdAt,
       })
       .run();
@@ -262,7 +322,8 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
         redirect_uris: redirectUris,
         grant_types: grantTypes ?? GRANT_TYPES,
         response_types: RESPONSE_TYPES,
-        token_endpoint_auth_method: 'none',
+        token_endpoint_auth_method: authMethod,
+        ...(clientSecret ? { client_secret: clientSecret, client_secret_expires_at: 0 } : {}),
       },
       201,
     );
@@ -349,13 +410,13 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
     c.header('Pragma', 'no-cache');
     const params = await readForm(c);
     if (!params || !hasUniqueParams(params)) return c.json({ error: 'invalid_request' }, 400);
-    const clientId = params.get('client_id');
-    if (
-      !clientId ||
-      !ctx.db.select().from(oauthClients).where(eq(oauthClients.clientId, clientId)).get()
-    ) {
-      return c.json({ error: 'invalid_client' }, 401);
+    const authentication = authenticateClient(c, params, ctx);
+    if ('error' in authentication) {
+      const { basic, error, status } = authentication;
+      if (basic) c.header('WWW-Authenticate', 'Basic realm="ScopeMCP"');
+      return c.json({ error }, status);
     }
+    const { client } = authentication;
 
     const grant = params.get('grant_type');
     const now = ctx.now();
@@ -378,7 +439,7 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
             .set({ usedAt: now })
             .where(eq(oauthAuthorizationCodes.codeHash, codeHash))
             .run();
-          if (!matchesCode(code, clientId, params, now)) return { error: 'invalid_grant' };
+          if (!matchesCode(code, client.clientId, params, now)) return { error: 'invalid_grant' };
           if (resource !== code.resource) return { error: 'invalid_target' };
           return issueTokens(tx, code, now);
         }
@@ -390,7 +451,7 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
             .from(oauthTokens)
             .where(and(eq(oauthTokens.tokenHash, tokenHash), eq(oauthTokens.tokenType, 'refresh')))
             .get();
-          if (!token || token.clientId !== clientId) return { error: 'invalid_grant' };
+          if (!token || token.clientId !== client.clientId) return { error: 'invalid_grant' };
           if (token.revokedAt !== null) {
             revokeFamily(tx, token.familyId, now);
             return { error: 'invalid_grant' };
