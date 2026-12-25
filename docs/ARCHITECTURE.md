@@ -1,6 +1,6 @@
 # ScopeMCP — 아키텍처 설계서 (Architecture Design v2.0)
 
-- **버전**: v2.0 (범용 MCP 리소스 접근 제어 확장성 반영 — Stage 1a `Claude × Notion` 구현 준비 완료)
+- **버전**: v2.0 (Stage 1b `Claude와 ChatGPT × Notion`, 프로파일 URL 및 서명 세션 지원)
 - **기반 근거**: `[oss] ScopeMCP` 기획서, 7대 기술 검증, 라이브 Claude.ai & `mcp.notion.com` 스파이크 A·B·C _(원자료는 실제 워크스페이스 식별자를 포함해 저장소에 공개하지 않는다)_
 
 ---
@@ -20,7 +20,7 @@
    - 어댑터 증가에 따른 컨텍스트 비대화는 **연결·활성화된 어댑터 도구만 동적 노출**하는 방식으로 제어한다.
 4. **테넌시·세션·인증의 3중 분리**:
    - 1인 셀프호스팅이라도 모든 핵심 테이블에 `user_id`를 필수 스코프로 강제한다.
-   - 세션은 특정 클라이언트에 종속시키지 않고 `binding_kind + external_key` 추상화(1순위 호스트 주입 `_meta["com.anthropic/session"]` 등, 2순위 전용 프로파일 URL, 3순위 서명 `session_token`) + **완전 Stateless MCP(`server/discover` 포함)**로 처리한다.
+   - 세션은 특정 클라이언트에 종속시키지 않고 `binding_kind + external_key` 추상화(1순위 전용 프로파일 URL `/mcp/p/:profileSlug`(호스트 `_meta` 무시), 2순위 `/mcp`의 호스트 주입 `_meta["com.anthropic/session"]`·`_meta["openai/session"]`, 3순위 `/mcp`의 서명 `session_token`) + **완전 Stateless MCP(`server/discover` 포함)**로 처리한다.
    - **Data Plane(OAuth 2.1 Bearer)**과 **Control Plane(Human Cookie + CSRF)**을 물리적으로 분리하고, Token Vault 암호화 포맷에 버전 헤더(`v`, `alg`, `key_id`)를 고정한다.
 
 ---
@@ -199,13 +199,18 @@ export type AdapterToolOutcome =
 
 ### 4.2 Session Resolution Layer (`SessionResolver`)
 
-| 우선순위  | 식별 소스                                                           | 대상                          | 비고                                              |
-| :-------: | :------------------------------------------------------------------ | :---------------------------- | :------------------------------------------------ |
-| **1순위** | `_meta["com.anthropic/session"]` _(추후 `_meta["openai/session"]`)_ | Claude.ai _(실측 완료)_       | **Zero-Paste**, LLM 위조·망각·교차 채팅 혼용 불가 |
-| **2순위** | 엔드포인트 URL `/mcp/p/:profileSlug`                                | 반복 작업 프로파일 / CLI      | URL 자체에 정책 고정                              |
-| **3순위** | 도구 인자 `session_token` (`scp_<sid>_<hmac>`)                      | 호스트 세션 미지원 클라이언트 | `(userId, sessionId)` HMAC 서명 + 세션 호핑 탐지  |
+| 우선순위 | 식별 소스 | 대상 | 비고 |
+| :---: | :--- | :--- | :--- |
+| **1순위** | 엔드포인트 URL `/mcp/p/:profileSlug` | 반복 작업 프로파일 / CLI | URL에 정책 고정. 호스트 `_meta` 키가 하나 또는 둘 모두 있어도 무시하며, `session_token` 인자는 `SESSION_HOPPING_DETECTED`로 거부한다. |
+| **2순위** | `/mcp`의 `_meta["com.anthropic/session"]` / `_meta["openai/session"]` | Claude.ai / ChatGPT | 별도의 코드를 붙여넣을 필요가 없다. 두 키가 함께 오면 `AMBIGUOUS_SESSION_META`, 호스트 키와 세션 코드가 함께 오면 `SESSION_HOPPING_DETECTED`로 거부한다. |
+| **3순위** | `/mcp`의 도구 인자 `session_token` (`scp_<sid>_<hmac>`) | 호스트 세션 미지원 클라이언트 | `(userId, sessionId)`를 HMAC-SHA256으로 서명한다. VaultKeyring의 키에서 HKDF-SHA256으로 서명용 키를 파생하며, `VAULT_PREVIOUS_KEYS`에 포함된 이전 키로도 검증한다. |
 
-- 미바인딩 시 Fail-Closed 처리하고 1클릭 `bind_ticket`(TTL 15분) 웹 UI 설정 URL 반환.
+- 슬러그별 RFC 9728 보호 리소스 메타데이터 경로는 `/.well-known/oauth-protected-resource/mcp/p/:slug`이며, 메타데이터 요청에서는 슬러그의 형식만 검증한다.
+- 접근 토큰은 RFC 8707의 정확한 리소스 URL에 바인딩된다. `resource`를 생략하면 `/mcp`에만 바인딩되며, 해당 토큰으로 `/mcp/p/:slug`에 요청하면 HTTP 401을 반환한다.
+- 인증된 요청의 프로파일 슬러그를 찾을 수 없으면 `PROFILE_NOT_FOUND`를 반환한다. 프로파일은 웹 UI에서 생성한다.
+- 서명 세션 코드는 인증된 제어 평면 웹 UI에서만 발급한다. 첫 사용 시 OAuth `client_id`를 `external_key = '<sessionId>:<clientId>'` 형식으로 저장한다. 같은 `Mcp-Session-Id`에서 코드를 바꾸면 요청을 거부한다. 이 전송 단위 상태는 메모리에 유지되며 재시작 시 초기화된다.
+- 사용자는 쿠키 인증과 CSRF 검증을 거쳐 `POST /api/sessions/:id/reset-client`로 클라이언트 연결을 초기화할 수 있다. 세션 철회 시에도 연결이 초기화된다.
+- `/mcp`에 바인딩 정보 없이 요청하면 `SESSION_REQUIRED`를 반환하고 서명 세션이나 프로파일 URL 설정 방법을 안내한다. 호스트 세션의 범위를 설정할 때는 15분 동안 유효한 `bind_ticket`으로 웹 UI를 연다.
 
 ### 4.3 `adapter-notion` (Stage 1a — 라이브 Spike B 실측 반영)
 

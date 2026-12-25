@@ -1,10 +1,10 @@
 import { useState } from 'react';
 
-const storageKey = 'scopemcp.onboarding';
+const storageKey = 'scopemcp.onboarding.v2';
 const items = [
-  'Claude 설정에서 Notion 내장 커넥터를 끄세요. 내장 커넥터는 ScopeMCP 범위를 거치지 않습니다.',
-  '통합 검색을 끄세요. 통합 검색은 연결된 서비스 전체를 검색할 수 있습니다.',
-  '교차 채팅 메모리를 끄세요. 다른 대화의 내용이 이 대화로 넘어올 수 있습니다.',
+  'Claude와 ChatGPT 설정에서 Notion 내장 커넥터를 끄세요. 내장 커넥터는 ScopeMCP 범위를 거치지 않습니다.',
+  'Claude와 ChatGPT의 통합 검색을 끄세요. 통합 검색은 연결된 서비스 전체를 검색할 수 있습니다.',
+  'Claude와 ChatGPT의 교차 채팅 메모리를 끄세요. 다른 대화의 내용이 이 대화로 넘어올 수 있습니다.',
   'ScopeMCP 사용자 지정 커넥터만 사용하세요.',
 ];
 

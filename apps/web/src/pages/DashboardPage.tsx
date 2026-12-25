@@ -112,7 +112,11 @@ export function DashboardPage() {
           <p>
             <code>{status.mcpUrl}</code>
           </p>
-          <p>Claude의 사용자 지정 커넥터에 이 주소를 입력하세요.</p>
+          <p>Claude 또는 ChatGPT의 사용자 지정 커넥터에 이 주소를 입력하세요.</p>
+          <p>
+            대화 정보를 보내지 않는 클라이언트는 대화별 범위 화면에서 프로파일 URL이나 서명 세션
+            코드를 만드세요.
+          </p>
           <OnboardingChecklist />
           <nav aria-label="범위 관리">
             <ul>
@@ -120,7 +124,7 @@ export function DashboardPage() {
                 <a href="/ui/approvals">승인 요청</a>
               </li>
               <li>
-                <a href="/ui/sessions">대화별 범위</a>
+                <a href="/ui/sessions">대화별 범위 · 프로파일 URL · 서명 세션</a>
               </li>
               <li>
                 <a href="/ui/audit">감사 로그</a>
