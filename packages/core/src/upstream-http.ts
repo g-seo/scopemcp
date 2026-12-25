@@ -58,7 +58,7 @@ export async function readTokenResponse(
   if (
     !data ||
     typeof data.access_token !== 'string' ||
-    !/^[A-Za-z0-9._~+/-]+=*$/.test(data.access_token) ||
+    !/^[\x21-\x7E]+$/.test(data.access_token) ||
     typeof data.token_type !== 'string' ||
     data.token_type.toLowerCase() !== 'bearer' ||
     (data.refresh_token !== undefined &&
