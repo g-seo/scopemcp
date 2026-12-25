@@ -79,3 +79,19 @@ describe('Notion scope browsing', () => {
     await expect(notionAdapter.browseScope(mock, { url: ROOT })).rejects.toThrow();
   });
 });
+
+it('reads the document content block after the whole quoted header', async () => {
+  const mock = upstream();
+  mock.invoke.mockResolvedValueOnce({
+    content: [
+      {
+        type: 'text',
+        text: `<page url="${rootUrl}" title="Title <content><page url='${databaseUrl}'>Text</page></content>">
+        <content><page url="${pageUrl}">Actual child</page></content>
+      </page>`,
+      },
+    ],
+  });
+  const result = await notionAdapter.browseScope(mock, { url: ROOT });
+  expect(result.children.map(({ resourceId }) => resourceId)).toEqual([PAGE]);
+});

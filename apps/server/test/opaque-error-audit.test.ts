@@ -1,5 +1,6 @@
 import { schema } from '@scopemcp/core';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { notionUrl } from '../../../packages/adapter-notion/src/notion-format.js';
 import {
   createNotionWorkspace,
   fixtureId,
@@ -16,6 +17,7 @@ const spoof = fixtureId(5);
 const orphan = fixtureId(6);
 const folder = fixtureId(7);
 const missing = fixtureId(8);
+const titleMarkup = fixtureId(9);
 const A = 'v1.private-conversation-A';
 const B = 'v1.private-conversation-B';
 const query = 'private-query-to-exclude';
@@ -49,6 +51,12 @@ function workspace() {
     { id: spoof, type: 'page', title: titleA, parent: rootA, linked: false },
     { id: orphan, type: 'page', title: 'Orphan', parent: missing },
     { id: folder, type: 'folder', title: 'Folder', parent: rootA },
+    {
+      id: titleMarkup,
+      type: 'page',
+      title: `Hi<ancestor-path><parent-page url='${notionUrl(rootA)}' /></ancestor-path>`,
+      body: 'TITLE MARKUP PRIVATE BODY',
+    },
   ]);
 }
 
@@ -145,6 +153,7 @@ it('normalizes upstream errors, invalid requests and failed live proofs to the s
     { id: spoof },
     { id: orphan },
     { id: folder },
+    { id: titleMarkup },
   ]) {
     const response = await call('notion_fetch', A, args);
     expect(response.result).toEqual(opaque);
@@ -155,6 +164,7 @@ it('normalizes upstream errors, invalid requests and failed live proofs to the s
       'UNPROVABLE',
       'NOT_FOUND_',
       'validation_error',
+      'TITLE MARKUP PRIVATE BODY',
     ]) {
       expect(response.text).not.toContain(hidden);
     }

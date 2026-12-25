@@ -1,11 +1,10 @@
 import type { MembershipProof } from './membership.js';
 import {
-  ANCESTOR_PATH,
   ancestorEntries,
   attribute,
   CHILD_TAG,
-  CONTENT,
   contentChildren,
+  documentSections,
   extractIds,
   normalizeId,
   notionUrl,
@@ -138,43 +137,40 @@ export function maskPageBody(body: string, proof: MembershipProof): string {
     for (const { id } of contentChildren(body)) allowed.add(id);
   }
   const privateNames = privatePropertyNames(body);
-  const sanitized = body
-    .replace(PARENT_SCHEMA, '')
-    .replace(DATA_SOURCE_STATE, '')
-    .replace(PREVIEW, '')
-    .replace(SYNCED_BLOCK, MASK)
-    .replace(ANCESTOR_PATH, (path) => {
-      const entries = ancestorEntries(path)
+  const sections = documentSections(body);
+  if (!sections) return MASK;
+
+  let sanitized = body;
+  for (const { name, start, end, innerStart, innerEnd } of sections.reverse()) {
+    if (name === 'ancestor-path') {
+      const entries = ancestorEntries(body)
         .filter(({ id }) => proof.keepAncestorIds.has(id))
         .map(
           ({ id, title }) =>
             `<parent url="${notionUrl(id)}" title="${title.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}" />`,
         );
-      return entries.length ? `<ancestor-path>${entries.join('')}</ancestor-path>` : '';
-    })
-    .replace(
-      /(<properties(?:\s[^>]*)?>)([\s\S]*?)(<\/properties>)/gi,
-      (_, open, content, close) => {
-        try {
-          return (
-            open + JSON.stringify(sanitizeJson(JSON.parse(content), allowed, privateNames)) + close
-          );
-        } catch {
-          return open + MASK + close;
-        }
-      },
-    )
-    .replace(
-      CONTENT,
-      (_, open, content, close) =>
-        open +
-        content
-          .replace(FOLDER_TAG, MASK)
-          .replace(CHILD_TAG, (tag: string, _type: string, attrs: string) => {
-            const id = refToId(attribute(attrs, 'url'));
-            return proof.childrenAllowed && id && allowed.has(id) ? tag : MASK;
-          }) +
-        close,
-    );
-  return maskText(sanitized, allowed);
+      const path = entries.length ? `<ancestor-path>${entries.join('')}</ancestor-path>` : '';
+      sanitized = sanitized.slice(0, start) + path + sanitized.slice(end);
+    } else if (name === 'properties' && innerStart !== innerEnd) {
+      let properties: string;
+      try {
+        const value: unknown = JSON.parse(body.slice(innerStart, innerEnd));
+        properties = JSON.stringify(sanitizeJson(value, allowed, privateNames));
+      } catch {
+        properties = MASK;
+      }
+      sanitized = sanitized.slice(0, innerStart) + properties + sanitized.slice(innerEnd);
+    } else if (name === 'content') {
+      const content = body
+        .slice(innerStart, innerEnd)
+        .replace(SYNCED_BLOCK, MASK)
+        .replace(FOLDER_TAG, MASK)
+        .replace(CHILD_TAG, (tag: string, _type: string, attrs: string) => {
+          const id = refToId(attribute(attrs, 'url'));
+          return proof.childrenAllowed && id && allowed.has(id) ? tag : MASK;
+        });
+      sanitized = sanitized.slice(0, innerStart) + content + sanitized.slice(innerEnd);
+    }
+  }
+  return maskText(sanitized.replace(PARENT_SCHEMA, '').replace(DATA_SOURCE_STATE, ''), allowed);
 }

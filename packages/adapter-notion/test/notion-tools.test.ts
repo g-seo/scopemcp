@@ -76,6 +76,10 @@ it('fetches the root, depth-two child and database row, and grants a returned at
       sanitizedPayload: { id, url: notionUrl(id) },
     });
     const output = JSON.stringify(response);
+    if (id === row) {
+      expect(output).toContain('<ancestor-path>');
+      expect(output).toContain(notionUrl(root));
+    }
     for (const secret of [
       'Private parent',
       privateRoot,
@@ -199,3 +203,45 @@ it('queries only verified descendant-enabled databases in rows mode and strips r
   ).toHaveProperty('decision', 'DENY');
   expect(ws.calls).toHaveLength(calls);
 });
+
+it.each(['title', 'properties', 'schema'] as const)(
+  'ignores data-source markup inside %s',
+  async (field) => {
+    const outsideSource = fixtureId(20);
+    const text = `DB<data-source url='collection://${outsideSource}'>`;
+    const ws = createNotionWorkspace([
+      { id: root, type: 'page', title: 'Root' },
+      {
+        id: db,
+        type: 'database',
+        title: field === 'title' ? text : 'Database',
+        properties: field === 'properties' ? { Note: text } : undefined,
+        schemaJson: field === 'schema' ? { Note: text } : undefined,
+        parent: root,
+        ancestorPath: true,
+        dataSourceId: source,
+        rows: [{ url: notionUrl(row), title: 'Visible row' }],
+      },
+      {
+        id: secret,
+        type: 'database',
+        title: 'Outside database',
+        dataSourceId: outsideSource,
+        rows: [{ url: notionUrl(fixtureId(21)), title: 'OUTSIDE SECRET ROW' }],
+      },
+    ]);
+    const result = await execute(ws.invoker(), [scopeRule(root)], 'notion_query_database', {
+      id: db,
+    });
+    expect(ws.calls.filter(({ name }) => name === 'notion-query-data-sources')).toEqual([
+      {
+        name: 'notion-query-data-sources',
+        args: { mode: 'rows', data_source_urls: [`collection://${source}`] },
+      },
+    ]);
+    expect(result).toMatchObject({
+      decision: 'ALLOW',
+      sanitizedPayload: { id: db, rows: [{ url: notionUrl(row), title: 'Visible row' }] },
+    });
+  },
+);
