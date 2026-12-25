@@ -9,10 +9,55 @@ import {
   TokenVault,
   UpstreamTransport,
 } from '../src/index.js';
+import { readTokenResponse } from '../src/upstream-http.js';
 import {
   type MockNotionUpstream,
   startMockNotionUpstream,
 } from './support/mock-notion-upstream.js';
+
+describe('readTokenResponse', () => {
+  const parse = (access_token: string) =>
+    readTokenResponse(
+      Response.json({
+        access_token,
+        refresh_token: 'v2:refresh:abc',
+        token_type: 'bearer',
+        expires_in: 28800,
+        scope: '',
+      }),
+      () => 1_000,
+    );
+
+  it('accepts non-whitespace printable ASCII access tokens', async () => {
+    await expect(parse('v2:access:abc-123_~+/=')).resolves.toEqual({
+      accessToken: 'v2:access:abc-123_~+/=',
+      refreshToken: 'v2:refresh:abc',
+      scope: '',
+      expiresAt: 1_000 + 28_800_000,
+    });
+    for (const token of ['!', '~', '!"#$%&\'()*,;<>?@[\\]^`{|}~']) {
+      await expect(parse(token)).resolves.toHaveProperty('accessToken', token);
+    }
+  });
+
+  it('rejects empty access tokens and access tokens with whitespace, controls, or non-ASCII', async () => {
+    for (const token of [
+      '',
+      ' ',
+      '\t',
+      'a b',
+      '\r\n',
+      'a\r\nX-Injected: 1',
+      '\x00',
+      '\x1f',
+      '\x7f',
+      'é',
+      'v2:access:é',
+    ]) {
+      await expect(parse(token)).rejects.toThrow('Invalid upstream token response');
+    }
+  });
+});
 
 describe.each(['HTTP', 'in-process'] as const)('UpstreamTransport (%s)', (mode) => {
   let upstream: MockNotionUpstream;

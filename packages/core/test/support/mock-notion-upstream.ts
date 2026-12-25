@@ -7,6 +7,7 @@ type Tokens = {
   refresh_token: string;
   token_type: string;
   expires_in: number;
+  scope: string;
 };
 
 export async function startMockNotionUpstream({ http = true } = {}) {
@@ -37,10 +38,11 @@ export async function startMockNotionUpstream({ http = true } = {}) {
     lastTokens: null as Tokens | null,
     issueTokens(clientId: string) {
       const tokens = {
-        access_token: `access-${randomUUID()}`,
-        refresh_token: `refresh-${randomUUID()}`,
-        token_type: 'Bearer',
+        access_token: `v2:access:${randomUUID()}`,
+        refresh_token: `v2:refresh:${randomUUID()}`,
+        token_type: 'bearer',
         expires_in: mock.expiresIn,
+        scope: '',
       };
       accessTokens.add(tokens.access_token);
       refreshTokens.set(tokens.refresh_token, clientId);
