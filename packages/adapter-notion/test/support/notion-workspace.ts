@@ -1,9 +1,16 @@
 import type { ExecuteToolParams, JsonObject, ScopeRule } from '@scopemcp/adapter-sdk';
 import { notionAdapter } from '../../src/index.js';
-import { notionUrl, refToId } from '../../src/notion-format.js';
+import { object, refToId } from '../../src/notion-format.js';
 
 export const fixtureId = (n: number) =>
   `01234567-89ab-cdef-0123-${n.toString(16).padStart(12, '0')}`;
+
+export const appUrl = (id: string) => `https://app.notion.com/p/${id.replaceAll('-', '')}`;
+export const viewSourceId = fixtureId(0xfff);
+
+export function fetchPreamble(type: 'Page' | 'Database' | 'Folder', id: string): string {
+  return `Here is the result of "fetch" for the ${type} with URL ${appUrl(id)} as of 2026-12-25T00:00:00.000Z:\n`;
+}
 
 interface Node {
   id: string;
@@ -16,8 +23,10 @@ interface Node {
   highlight?: string;
   properties?: JsonObject;
   schemaJson?: JsonObject;
-  dataSourceId?: string;
-  rows?: JsonObject[];
+  dataSources?: { id: string; rows?: JsonObject[]; hasMore?: boolean }[];
+  icon?: string;
+  discussions?: string;
+  preamble?: boolean;
 }
 
 export function scopeRule(
@@ -36,7 +45,7 @@ export function scopeRule(
   };
 }
 
-export function createNotionWorkspace(input: Node[]) {
+export function createNotionWorkspace(input: Node[], { raw = false } = {}) {
   const nodes = new Map(input.map((node) => [node.id, { ...node }]));
   const revoked = new Set<string>();
   const calls: { name: string; args: JsonObject }[] = [];
@@ -80,20 +89,19 @@ export function createNotionWorkspace(input: Node[]) {
       const id = refToId(args.id);
       const node = id ? nodes.get(id) : undefined;
       if (!node || revoked.has(node.id)) return denied();
-      const { type, title, schemaJson, dataSourceId } = node;
-      const url = notionUrl(node.id);
+      const { type, title, schemaJson } = node;
+      const url = appUrl(node.id);
       const path = (node.ancestorPath ? ancestors(node) : [])
         .map(
-          (parent) =>
-            `<parent-${parent.type} url="${notionUrl(parent.id)}" title="${parent.title}"/>`,
+          (parent) => `<parent-${parent.type} url="${appUrl(parent.id)}" title="${parent.title}"/>`,
         )
         .join('\n');
       const schema = JSON.stringify(schemaJson ?? {});
-      const metadata = dataSourceId
-        ? `<data-source url='collection://${dataSourceId}'><data-source-state>${schema}</data-source-state></data-source>`
-        : schemaJson
-          ? `<parent-data-source-schema>\n${schema}\n</parent-data-source-schema>`
-          : '';
+      const pathSection = `<ancestor-path>${path}</ancestor-path>`;
+      const properties = `<properties>${JSON.stringify(node.properties ?? {})}</properties>`;
+      const parentSchema = schemaJson
+        ? `<parent-data-source-schema>\n${schema}\n</parent-data-source-schema>`
+        : '';
       const children = [...nodes.values()]
         .filter(
           (child) =>
@@ -103,24 +111,48 @@ export function createNotionWorkspace(input: Node[]) {
             !revoked.has(child.id),
         )
         .map(
-          (child) =>
-            `<${child.type} url="{{${notionUrl(child.id)}}}">${child.title}</${child.type}>`,
+          (child) => `<${child.type} url="{{${appUrl(child.id)}}}">${child.title}</${child.type}>`,
         );
-      return result({
-        url,
-        title,
-        metadata: { type },
-        database_preview: preview,
-        text: `<${type} url="${url}" title="${title}">
-<ancestor-path>${path}</ancestor-path>
-${metadata}
-<properties>${JSON.stringify(node.properties ?? {})}</properties>
+      const label = type === 'database' ? 'Database' : type === 'folder' ? 'Folder' : 'Page';
+      const preamble = (node.preamble ?? type !== 'database') ? fetchPreamble(label, node.id) : '';
+      const sources = (node.dataSources ?? []).map(
+        ({ id }) => `
+<data-source url="collection://${id}" database-url="${url}">
+The title of this Data Source is: ${title}
+<data-source-state>${JSON.stringify({ schema: schemaJson ?? {} })}</data-source-state>
+<sqlite-table>CREATE TABLE "collection://${id}" (
+  url TEXT UNIQUE,
+  "Name" TEXT -- title column; a < b
+)</sqlite-table>
+</data-source>`,
+      );
+      const body =
+        type === 'database'
+          ? `<database url="${url}" inline="true">
+The title of this Database is: ${title}
+${pathSection}
+${node.properties ? properties : ''}
+Here are the Database's Data Sources:
+Each data source has its own schema.
+<data-sources>${sources.join('\n')}</data-sources>
+Here are the Database's Views:
+<views><view url="view://${fixtureId(0xa00)}">{"name":"Default","dataSourceUrl":"collection://${viewSourceId}","filter":"a < b"}</view></views>
+</database>`
+          : `<${type} url="${url}?pvs=204" title="${title}">
+${pathSection}
+${parentSchema}
+${properties}
+<iconMetadata>${node.icon ?? 'null'}</iconMetadata>
+${node.discussions === undefined ? '' : `<page-discussions>${node.discussions}</page-discussions>`}
 <content>
 ${children.join('\n')}
 ${node.body ?? ''}
 </content>
-</${type}>`,
-      });
+</${type}>`;
+      const text = preamble + body;
+      return raw
+        ? { content: [{ type: 'text', text }], isError: false }
+        : result({ url, title, metadata: { type }, database_preview: preview, text });
     }
 
     if (name === 'notion-search') {
@@ -139,7 +171,7 @@ ${node.body ?? ''}
           )
           .map((node) => ({
             id: node.id,
-            url: notionUrl(node.id),
+            url: appUrl(node.id),
             type: node.type,
             title: node.title,
             highlight: node.highlight ?? node.body ?? '',
@@ -155,20 +187,33 @@ ${node.body ?? ''}
       });
     }
 
-    if (
-      name === 'notion-query-data-sources' &&
-      args.mode === 'rows' &&
-      Array.isArray(args.data_source_urls)
-    ) {
-      const sources = args.data_source_urls.map(refToId);
-      const databases = [...nodes.values()].filter(
-        (node) => node.dataSourceId && sources.includes(node.dataSourceId) && !revoked.has(node.id),
-      );
-      if (databases.length)
+    if (name === 'notion-query-data-sources') {
+      const data = object(args.data);
+      if (
+        Object.keys(args).length !== 1 ||
+        !data ||
+        Object.keys(data).sort().join(',') !== 'data_source_url,limit,mode' ||
+        data.mode !== 'rows' ||
+        data.limit !== 100 ||
+        typeof data.data_source_url !== 'string' ||
+        !/^collection:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+          data.data_source_url,
+        )
+      ) {
+        return denied();
+      }
+      const id = refToId(data.data_source_url);
+      const source = [...nodes.values()]
+        .filter((node) => node.type === 'database' && !revoked.has(node.id))
+        .flatMap((node) => node.dataSources ?? [])
+        .find((source) => source.id === id);
+      if (source) {
         return result({
-          results: databases.flatMap((node) => node.rows ?? []),
+          results: source.rows ?? [],
+          has_more: source.hasMore ?? false,
           database_preview: preview,
         });
+      }
     }
     return denied();
   }

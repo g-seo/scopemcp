@@ -192,16 +192,23 @@ async function notionQueryDatabase(
   const sources = dataSourceIds(proof.doc.body);
   if (!sources.length) return deny('NO_DATA_SOURCE', id);
 
+  const invoker = limitInvoker(upstream);
   try {
-    const result = jsonResult(
-      await upstream.invoke('notion-query-data-sources', {
-        mode: 'rows',
-        data_source_urls: sources.map((source) => `collection://${source}`),
+    const pages = await Promise.all(
+      sources.map(async (source) => {
+        const result = jsonResult(
+          await invoker.invoke('notion-query-data-sources', {
+            data: { mode: 'rows', data_source_url: `collection://${source}`, limit: 100 },
+          }),
+        );
+        if (!Array.isArray(result?.results)) throw new Error('UPSTREAM_ERROR');
+        return { rows: result.results, hasMore: result.has_more === true };
       }),
     );
-    if (!Array.isArray(result?.results)) return deny('UPSTREAM_ERROR', id);
+    const rows = pages.flatMap((page) => page.rows);
+    const truncated = pages.some((page) => page.hasMore);
     const allowed = new Set(proof.allowedIds);
-    for (const row of result.results) {
+    for (const row of rows) {
       const rowId = refToId(object(row)?.url);
       if (rowId) allowed.add(rowId);
     }
@@ -213,7 +220,7 @@ async function notionQueryDatabase(
       decision: 'ALLOW',
       targetId: id,
       reasonCode: proof.reasonCode,
-      sanitizedPayload: { id, rows: sanitizeJson(result.results, allowed, privateNames) },
+      sanitizedPayload: { id, rows: sanitizeJson(rows, allowed, privateNames), truncated },
     };
   } catch {
     return deny('UPSTREAM_ERROR', id);

@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { notionAdapter } from '../src/index.js';
+import {
+  appUrl,
+  createNotionWorkspace,
+  fetchPreamble,
+  fixtureId,
+} from './support/notion-workspace.js';
 
 const ROOT = '01234567-89ab-cdef-0123-456789abcdef';
 const PAGE = '11111111-1111-1111-1111-111111111111';
@@ -94,4 +100,57 @@ it('reads the document content block after the whole quoted header', async () =>
   });
   const result = await notionAdapter.browseScope(mock, { url: ROOT });
   expect(result.children.map(({ resourceId }) => resourceId)).toEqual([PAGE]);
+});
+
+it.each([false, true])('browses a live page with an anchored preamble (raw=%s)', async (raw) => {
+  const ws = createNotionWorkspace(
+    [
+      { id: ROOT, type: 'page', title: 'Root', icon: '{"type":"emoji","emoji":"📋"}' },
+      { id: PAGE, type: 'page', title: 'Child A', parent: ROOT },
+      { id: DATABASE, type: 'database', title: 'Tasks', parent: ROOT },
+    ],
+    { raw },
+  );
+  expect(await notionAdapter.browseScope(ws.invoker(), { url: `${appUrl(ROOT)}?pvs=204` })).toEqual(
+    {
+      root: { resourceId: ROOT, resourceType: 'page', title: raw ? '' : 'Root', hasChildren: true },
+      children: [
+        { resourceId: PAGE, resourceType: 'page', title: 'Child A', hasChildren: true },
+        { resourceId: DATABASE, resourceType: 'database', title: 'Tasks', hasChildren: true },
+      ],
+    },
+  );
+});
+
+it('browses a raw live database with narrative and metadata', async () => {
+  const ws = createNotionWorkspace(
+    [
+      {
+        id: DATABASE,
+        type: 'database',
+        title: 'Tasks',
+        dataSources: [{ id: fixtureId(10) }],
+      },
+    ],
+    { raw: true },
+  );
+  expect(await notionAdapter.browseScope(ws.invoker(), { url: appUrl(DATABASE) })).toEqual({
+    root: { resourceId: DATABASE, resourceType: 'database', title: '', hasChildren: false },
+    children: [],
+  });
+});
+
+it('rejects an anchored preamble for a different document ID', async () => {
+  const mock = upstream();
+  mock.invoke.mockResolvedValueOnce({
+    content: [
+      {
+        type: 'text',
+        text: `${fetchPreamble('Page', PAGE)}<page url="${appUrl(ROOT)}"/>`,
+      },
+    ],
+  });
+  await expect(notionAdapter.browseScope(mock, { url: ROOT })).rejects.toThrow(
+    'NOTION_SCOPE_UNAVAILABLE',
+  );
 });

@@ -58,13 +58,23 @@ export function parseBody(text: string) {
   const body = envelope ? (typeof envelope.text === 'string' ? envelope.text : '') : text;
   const title = typeof envelope?.title === 'string' ? envelope.title.trim().slice(0, 200) : '';
   const metadataType = object(envelope?.metadata)?.type;
+  const document = body.trim() ? parseDocument(body) : undefined;
+  const preamble = document?.header.preamble;
+  if (
+    (body.trim() && !document) ||
+    (preamble &&
+      ((metadataType !== undefined && metadataType !== preamble.type) ||
+        (envelope?.url !== undefined && refToId(envelope.url) !== preamble.id)))
+  ) {
+    throw new Error('NOTION_SCOPE_UNAVAILABLE');
+  }
   const resourceType =
     metadataType === 'page' || metadataType === 'database' || metadataType === 'folder'
       ? metadataType
-      : /^\s*<(page|database|folder)(?=[\s>/])/.exec(body)?.[1];
+      : document?.header.name;
   if (resourceType !== 'page' && resourceType !== 'database' && resourceType !== 'folder')
     throw new Error('NOTION_SCOPE_UNAVAILABLE');
-  return { body, title, resourceType, envelope };
+  return { body, title, resourceType, envelope, header: document?.header };
 }
 
 export function refToId(ref: unknown): string | null {
@@ -131,12 +141,30 @@ function readTag(text: string, index: number) {
   };
 }
 
+const ROOT_TAGS = ['page', 'database', 'folder'];
+const PREAMBLE =
+  /^\s*Here is the result of "fetch" for the (Page|Database|Folder) with URL (https:\/\/\S+) as of \d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}):\r?\n/;
+const CONTAINERS = new Set(['ancestor-path', 'data-sources', 'data-source', 'views']);
+const JSON_ELEMENTS = new Set([
+  'properties',
+  'parent-data-source-schema',
+  'data-source-state',
+  'iconmetadata',
+  'view',
+]);
+
 function documentHeader(body: string) {
-  const header = readTag(body, 0);
-  if (!header || header.closing || !['page', 'database', 'folder'].includes(header.name)) {
+  const preamble = PREAMBLE.exec(body);
+  const header = readTag(body, preamble?.[0].length ?? 0);
+  if (!header || header.closing || !ROOT_TAGS.includes(header.name)) return undefined;
+  if (!preamble) return { ...header, preamble: undefined };
+
+  const type = preamble[1]?.toLowerCase();
+  const id = parseNotionId(preamble[2] ?? '');
+  if (!id || type !== header.name || id !== refToId(attribute(header.attributes, 'url'))) {
     return undefined;
   }
-  return header;
+  return { ...header, preamble: { type, id } };
 }
 
 interface DocumentSection {
@@ -146,73 +174,105 @@ interface DocumentSection {
   end: number;
   innerStart: number;
   innerEnd: number;
+  children: DocumentSection[];
+}
+
+function skipNarrative(body: string, index: number): number {
+  const whitespace = /\s*/y;
+  while (index < body.length) {
+    whitespace.lastIndex = index;
+    whitespace.exec(body);
+    index = whitespace.lastIndex;
+    if (body[index] === '<') return index;
+    // A tag embedded in a narrative line is text.
+    const newline = body.indexOf('\n', index);
+    index = newline === -1 ? body.length : newline + 1;
+  }
+  return index;
+}
+
+function readElement(
+  body: string,
+  tag: NonNullable<ReturnType<typeof readTag>>,
+): DocumentSection | undefined {
+  const section: DocumentSection = { ...tag, innerStart: tag.end, innerEnd: tag.end, children: [] };
+  if (tag.selfClosing) return section;
+
+  if (CONTAINERS.has(tag.name)) {
+    let index = tag.end;
+    while (index < body.length) {
+      const next = readTag(body, tag.name === 'ancestor-path' ? index : skipNarrative(body, index));
+      if (!next) return undefined;
+      if (next.closing) {
+        if (next.name !== tag.name || next.attributes || next.selfClosing) return undefined;
+        return { ...section, innerEnd: next.start, end: next.end };
+      }
+      const child = readElement(body, next);
+      if (!child) return undefined;
+      section.children.push(child);
+      index = child.end;
+    }
+    return undefined;
+  }
+
+  const name = tag.name.replaceAll('.', '\\.');
+  const delimiter = `</${name}\\s*>`;
+  // Consume JSON strings atomically so embedded delimiters stay opaque.
+  const close = JSON_ELEMENTS.has(tag.name)
+    ? new RegExp(
+        String.raw`(?:"(?:\\[\s\S]|[^"\\])*"|[^"<]|<(?!/${name}\s*>))*(${delimiter})`,
+        'iy',
+      )
+    : new RegExp(`(${delimiter})`, 'ig');
+  close.lastIndex = tag.end;
+  const match = close.exec(body);
+  if (!match?.[1]) return undefined;
+  return { ...section, innerEnd: close.lastIndex - match[1].length, end: close.lastIndex };
+}
+
+export function parseDocument(body: string) {
+  const header = documentHeader(body);
+  if (!header) return undefined;
+  const sections: DocumentSection[] = [];
+  if (header.selfClosing) return body.slice(header.end).trim() ? undefined : { header, sections };
+
+  let index = header.end;
+  while (index < body.length) {
+    const tag = readTag(body, skipNarrative(body, index));
+    if (!tag) return undefined;
+    if (tag.closing) {
+      if (
+        tag.name !== header.name ||
+        tag.attributes ||
+        tag.selfClosing ||
+        body.slice(tag.end).trim()
+      )
+        return undefined;
+      return { header, sections };
+    }
+
+    if (tag.name === 'content' && !tag.selfClosing) {
+      // Markdown is opaque. Its closing tag immediately precedes the root close.
+      const closing = /<\/content\s*>\s*<\/(page|database|folder)\s*>\s*$/i.exec(
+        body.slice(tag.end),
+      );
+      if (!closing || closing[1]?.toLowerCase() !== header.name) return undefined;
+      const innerEnd = tag.end + closing.index;
+      const end = innerEnd + closing[0].indexOf('>') + 1;
+      sections.push({ ...tag, innerStart: tag.end, innerEnd, end, children: [] });
+      return { header, sections };
+    }
+
+    const section = readElement(body, tag);
+    if (!section) return undefined;
+    sections.push(section);
+    index = section.end;
+  }
+  return undefined;
 }
 
 export function documentSections(body: string): DocumentSection[] | undefined {
-  const header = documentHeader(body);
-  if (!header) return undefined;
-  if (header.selfClosing) return body.slice(header.end).trim() ? undefined : [];
-
-  const stack = [header];
-  const sections: DocumentSection[] = [];
-  let index = header.end;
-  while (stack.length) {
-    const next = stack.length > 2 ? body.indexOf('<', index) : index;
-    if (next === -1) return undefined;
-    const tag = readTag(body, next);
-    if (!tag) return undefined;
-    index = tag.end;
-
-    if (tag.closing) {
-      const opening = stack.pop();
-      if (!opening || opening.name !== tag.name || tag.selfClosing || tag.attributes)
-        return undefined;
-      if (stack.length === 1) {
-        sections.push({ ...opening, innerStart: opening.end, innerEnd: tag.start, end: tag.end });
-      }
-      continue;
-    }
-
-    if (tag.selfClosing) {
-      if (stack.length === 1) sections.push({ ...tag, innerStart: index, innerEnd: index });
-      continue;
-    }
-
-    if (stack.length === 1 && tag.name === 'content') {
-      // Markdown is opaque to the metadata parser. Its closing tag precedes
-      // the closing document tag, even when the body contains markup examples.
-      const closing = /<\/content\s*>\s*<\/(page|database|folder)\s*>\s*$/i.exec(body.slice(index));
-      if (!closing || closing[1]?.toLowerCase() !== header.name) return undefined;
-      const innerEnd = index + closing.index;
-      const end = innerEnd + (closing[0].indexOf('>') + 1);
-      return [...sections, { ...tag, innerStart: index, innerEnd, end }];
-    }
-
-    if (['properties', 'parent-data-source-schema', 'data-source-state'].includes(tag.name)) {
-      // Read through JSON strings atomically, including escaped quotes and
-      // strings containing the block's closing delimiter.
-      const close = new RegExp(
-        String.raw`(?:"(?:\\[\s\S]|[^"\\])*"|[^"<]|<(?!/${tag.name}\s*>))*(</${tag.name}\s*>)`,
-        'iy',
-      );
-      close.lastIndex = index;
-      const match = close.exec(body);
-      if (!match?.[1]) return undefined;
-      index = close.lastIndex;
-      if (stack.length === 1) {
-        sections.push({
-          ...tag,
-          innerStart: tag.end,
-          innerEnd: index - match[1].length,
-          end: index,
-        });
-      }
-      continue;
-    }
-
-    stack.push(tag);
-  }
-  return body.slice(index).trim() ? undefined : sections;
+  return parseDocument(body)?.sections;
 }
 
 function documentSection(body: string, name: 'ancestor-path' | 'content') {
@@ -231,9 +291,8 @@ export function parseFetchResult(value: unknown): NotionDoc | null {
   const text = resultText(value);
   if (text === undefined) return null;
   try {
-    const { body, title, resourceType, envelope } = parseBody(text);
+    const { body, title, resourceType, envelope, header } = parseBody(text);
     if (!body.trim()) return null;
-    const header = documentHeader(body);
     const bodyId = refToId(attribute(header?.attributes ?? '', 'url'));
     const envelopeId = refToId(envelope?.url);
     if (envelopeId && bodyId && envelopeId !== bodyId) return null;
@@ -303,10 +362,13 @@ export function ancestorEntries(body: string) {
 }
 
 export function dataSourceIds(body: string): string[] {
+  const groups = documentSections(body)?.filter(({ name }) => name === 'data-sources');
+  if (groups?.length !== 1) return [];
   const ids = new Set<string>();
-  for (const { name, attributes } of documentSections(body) ?? []) {
+  for (const { name, attributes } of groups[0]?.children ?? []) {
     if (name !== 'data-source') continue;
-    const id = refToId(attribute(attributes, 'url'));
+    const url = attribute(attributes, 'url');
+    const id = url && /^collection:\/\//i.test(url) ? refToId(url) : null;
     if (id) ids.add(id);
   }
   return [...ids];

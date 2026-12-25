@@ -1,9 +1,12 @@
 import { expect, it } from 'vitest';
-import { MASK, maskText } from '../src/masking.js';
-import { notionUrl } from '../src/notion-format.js';
+import { MASK, maskPageBody, maskText } from '../src/masking.js';
+import { validRules, verifyMembership } from '../src/membership.js';
+import { notionUrl, object, parseFetchResult } from '../src/notion-format.js';
 import {
+  appUrl,
   createNotionWorkspace,
   execute,
+  fetchPreamble,
   fixtureId,
   scopeRule,
 } from './support/notion-workspace.js';
@@ -96,4 +99,92 @@ Multiline synced secret
     'decision',
     'DENY',
   );
+});
+
+it.each([false, true])(
+  'keeps live page content and strips sibling metadata (raw=%s)',
+  async (raw) => {
+    const ws = createNotionWorkspace(
+      [
+        {
+          id: root,
+          type: 'page',
+          title: 'Allowed page',
+          icon: raw ? 'null' : '{"type":"emoji","emoji":"📋"}',
+          discussions: `Discussion secret ${appUrl(secret)}`,
+          body: 'Visible paragraph',
+        },
+      ],
+      { raw },
+    );
+    const result = await execute(ws.invoker(), [scopeRule(root)], 'notion_fetch', { id: root });
+    expect(result).toMatchObject({
+      decision: 'ALLOW',
+      sanitizedPayload: { id: root, type: 'page' },
+    });
+    const text = object(result.sanitizedPayload)?.text;
+    expect(text).toContain('Visible paragraph');
+    for (const hidden of [
+      'Here is the result',
+      'iconMetadata',
+      '📋',
+      'page-discussions',
+      'Discussion secret',
+      hex,
+    ]) {
+      expect(text).not.toContain(hidden);
+    }
+  },
+);
+
+const pageOpen = `<page url="${appUrl(root)}?pvs=204">`;
+const page = `${pageOpen}<content>Visible paragraph</content></page>`;
+
+function fetchResult(text: string) {
+  return { content: [{ type: 'text', text }] };
+}
+
+async function membershipProof() {
+  const upstream = { invoke: async () => fetchResult(page) };
+  const proof = await verifyMembership(upstream, validRules([scopeRule(root)]), root);
+  if ('deny' in proof) throw new Error(proof.deny);
+  return proof;
+}
+
+it('drops unknown sibling metadata and text, including nested tags and quoted delimiters', async () => {
+  const icon = JSON.stringify({
+    type: 'external',
+    title: '</iconMetadata>',
+    external: { url: appUrl(secret) },
+  });
+  const body = `${fetchPreamble('Page', root)}${pageOpen}
+Narrative secret
+<iconMetadata>${icon}</iconMetadata>
+<custom-meta><nested>Custom secret ${notionUrl(secret)}</nested></custom-meta>
+<content>Visible paragraph</content>
+</page>`;
+  const sanitized = maskPageBody(body, await membershipProof());
+  expect(sanitized).toBe(`${pageOpen}\n<content>Visible paragraph</content>\n</page>`);
+});
+
+it.each([
+  `Unexpected pre-root text\n${page}`,
+  `<iconMetadata>null</iconMetadata>${page}`,
+  fetchPreamble('Page', secret) + page,
+  fetchPreamble('Database', root) + page,
+  `${pageOpen}<iconMetadata>null<content>Private</content></page>`,
+  `${pageOpen}<custom-meta>Secret<content>Private</content></page>`,
+  `${pageOpen}<content>Visible paragraph</content>`,
+  `${pageOpen}<views><view>{}</view></wrong></page>`,
+])('fails closed on malformed fetch body %s', async (body) => {
+  expect(parseFetchResult(fetchResult(body))).toBeNull();
+  expect(maskPageBody(body, await membershipProof())).toBe(MASK);
+});
+
+it.each([
+  { url: appUrl(root), metadata: { type: 'database' } },
+  { url: appUrl(secret), metadata: { type: 'page' } },
+])('rejects an envelope that disagrees with the preamble %j', (envelope) => {
+  const text = JSON.stringify({ ...envelope, text: fetchPreamble('Page', root) + page });
+  expect(parseFetchResult(fetchResult(text))).toBeNull();
 });

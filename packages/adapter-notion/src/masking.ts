@@ -4,12 +4,12 @@ import {
   attribute,
   CHILD_TAG,
   contentChildren,
-  documentSections,
   extractIds,
   normalizeId,
   notionUrl,
   object,
   PATH_ID,
+  parseDocument,
   refToId,
   SYNCED_BLOCK,
 } from './notion-format.js';
@@ -137,11 +137,12 @@ export function maskPageBody(body: string, proof: MembershipProof): string {
     for (const { id } of contentChildren(body)) allowed.add(id);
   }
   const privateNames = privatePropertyNames(body);
-  const sections = documentSections(body);
-  if (!sections) return MASK;
+  const doc = parseDocument(body);
+  if (!doc) return MASK;
+  const { header, sections } = doc;
 
-  let sanitized = body;
-  for (const { name, start, end, innerStart, innerEnd } of sections.reverse()) {
+  const parts: string[] = [];
+  for (const { name, start, end, innerStart, innerEnd } of sections) {
     if (name === 'ancestor-path') {
       const entries = ancestorEntries(body)
         .filter(({ id }) => proof.keepAncestorIds.has(id))
@@ -149,9 +150,12 @@ export function maskPageBody(body: string, proof: MembershipProof): string {
           ({ id, title }) =>
             `<parent url="${notionUrl(id)}" title="${title.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}" />`,
         );
-      const path = entries.length ? `<ancestor-path>${entries.join('')}</ancestor-path>` : '';
-      sanitized = sanitized.slice(0, start) + path + sanitized.slice(end);
-    } else if (name === 'properties' && innerStart !== innerEnd) {
+      if (entries.length) parts.push(`<ancestor-path>${entries.join('')}</ancestor-path>`);
+    } else if (name === 'properties') {
+      if (innerStart === innerEnd) {
+        parts.push(body.slice(start, end));
+        continue;
+      }
       let properties: string;
       try {
         const value: unknown = JSON.parse(body.slice(innerStart, innerEnd));
@@ -159,7 +163,7 @@ export function maskPageBody(body: string, proof: MembershipProof): string {
       } catch {
         properties = MASK;
       }
-      sanitized = sanitized.slice(0, innerStart) + properties + sanitized.slice(innerEnd);
+      parts.push(`<properties>${properties}</properties>`);
     } else if (name === 'content') {
       const content = body
         .slice(innerStart, innerEnd)
@@ -169,8 +173,12 @@ export function maskPageBody(body: string, proof: MembershipProof): string {
           const id = refToId(attribute(attrs, 'url'));
           return proof.childrenAllowed && id && allowed.has(id) ? tag : MASK;
         });
-      sanitized = sanitized.slice(0, innerStart) + content + sanitized.slice(innerEnd);
+      parts.push(body.slice(start, innerStart) + content + body.slice(innerEnd, end));
     }
   }
+  const opening = body.slice(header.start, header.end);
+  const sanitized = header.selfClosing
+    ? opening
+    : [opening, ...parts, `</${header.name}>`].join('\n');
   return maskText(sanitized.replace(PARENT_SCHEMA, '').replace(DATA_SOURCE_STATE, ''), allowed);
 }
