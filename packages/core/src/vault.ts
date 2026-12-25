@@ -1,5 +1,14 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  fstatSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import type { Database } from './db/client.js';
@@ -29,6 +38,7 @@ export interface UpstreamCredentials {
   mcpEndpoint: string;
   resource: string;
   tokenEndpoint: string;
+  revocationEndpoint?: string | null;
   client: UpstreamClient;
 }
 
@@ -57,11 +67,25 @@ function isFileError(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && error.code === code;
 }
 
-function readOrCreateKey(path: string): Buffer {
+function readGeneratedKey(path: string): Buffer {
+  const fd = openSync(path, 'r');
   try {
-    const key = readFileSync(path);
+    if (process.platform !== 'win32' && (fstatSync(fd).mode & 0o077) !== 0) {
+      throw new Error(
+        `Generated vault key file ${path} must not be accessible by group or others (run chmod 600)`,
+      );
+    }
+    const key = readFileSync(fd);
     if (key.length !== 32) throw new Error('Generated vault key file must contain 32 bytes');
     return key;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readOrCreateKey(path: string): Buffer {
+  try {
+    return readGeneratedKey(path);
   } catch (error) {
     if (!isFileError(error, 'ENOENT')) throw error;
   }
@@ -76,9 +100,7 @@ function readOrCreateKey(path: string): Buffer {
     return key;
   } catch (error) {
     if (!isFileError(error, 'EEXIST')) throw error;
-    const existing = readFileSync(path);
-    if (existing.length !== 32) throw new Error('Generated vault key file must contain 32 bytes');
-    return existing;
+    return readGeneratedKey(path);
   } finally {
     unlinkSync(tempPath);
   }
@@ -159,6 +181,7 @@ function isCredentials(value: unknown): value is UpstreamCredentials {
     typeof c.mcpEndpoint === 'string' &&
     typeof c.resource === 'string' &&
     typeof c.tokenEndpoint === 'string' &&
+    (c.revocationEndpoint === undefined || isNullableString(c.revocationEndpoint)) &&
     Boolean(
       c.client &&
         typeof c.client.clientId === 'string' &&

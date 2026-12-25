@@ -56,12 +56,19 @@ To change the settings, copy [.env.example](.env.example) to `.env`.
 ScopeMCP encrypts Notion credentials in SQLite. By default it creates a 32-byte key at
 `<DATABASE_PATH>.vault.key` with mode `0600` and reuses it across restarts. Back up the key
 with the database. If the key is lost, reconnect Notion.
+On POSIX, ScopeMCP refuses to start if the generated key grants group or other access.
+Run `chmod 600` on the generated key to fix its permissions. Files supplied through
+`VAULT_MASTER_KEY_FILE` can use Docker secret mount permissions.
 
 To supply your own key, set `VAULT_MASTER_KEY` to 32 bytes encoded as base64 or hex, or
 set `VAULT_MASTER_KEY_FILE` to a file containing the raw or encoded key. To rotate keys,
 set the new key and a new `VAULT_KEY_ID`, then list old keys in `VAULT_PREVIOUS_KEYS` as
 `keyId:base64,...`. Credentials are encrypted with the current key on the next save or
 refresh.
+
+Disconnecting Notion deletes the local credentials and requests token revocation when
+the upstream server advertises a revocation endpoint. Still remove ScopeMCP under
+Notion Settings > Connections.
 
 `NOTION_MCP_URL` overrides `https://mcp.notion.com/mcp`, for example to use a local mock.
 `APPROVAL_TTL_SECONDS` sets how long a scope expansion request can be approved, from 60 to
