@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { schema } from '@scopemcp/core';
-import { and, count, eq } from 'drizzle-orm';
+import { SessionResolver } from '@scopemcp/core';
 import type { Hono } from 'hono';
 import type { GatewayContext } from './app.js';
+import { issueBindTicket } from './bind.js';
 import { adapterStatuses } from './control-plane.js';
 import { authenticateBearer } from './oauth.js';
 
-const { workSessions, sessionScopeRules } = schema;
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const SERVER_INFO = { name: 'scopemcp', version: '0.0.0' };
 const CAPABILITIES = { tools: { listChanged: false } };
@@ -17,38 +16,17 @@ const SCOPE_STATUS_TOOL = {
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
+const SCOPE_SETUP_TOOL = {
+  name: 'scope_setup',
+  description:
+    'Get a one-time link where the user chooses which documents this conversation may read.',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+};
+
 function asObject(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     return value as Record<string, unknown>;
   }
-}
-
-function conversationStatus(ctx: GatewayContext, userId: string, meta: unknown) {
-  const externalKey = asObject(meta)?.['com.anthropic/session'];
-  if (typeof externalKey !== 'string' || externalKey.length < 1 || externalKey.length > 512) {
-    return { binding: 'none', status: 'unbound' };
-  }
-  const binding = 'anthropic_session';
-  const session = ctx.db
-    .select()
-    .from(workSessions)
-    .where(
-      and(
-        eq(workSessions.userId, userId),
-        eq(workSessions.bindingKind, binding),
-        eq(workSessions.externalKey, externalKey),
-      ),
-    )
-    .get();
-  if (!session) return { binding, status: 'unbound' };
-
-  const rules = ctx.db
-    .select({ count: count() })
-    .from(sessionScopeRules)
-    .where(and(eq(sessionScopeRules.sessionId, session.id), eq(sessionScopeRules.userId, userId)))
-    .get();
-  const ruleCount = rules?.count ?? 0;
-  return { binding, status: session.status, label: session.label, ruleCount };
 }
 
 function rpcError(code: number, message: string, id: string | number | null = null) {
@@ -56,6 +34,7 @@ function rpcError(code: number, message: string, id: string | number | null = nu
 }
 
 export function registerMcp(app: Hono, ctx: GatewayContext) {
+  const sessions = new SessionResolver(ctx.db);
   app.on(['GET', 'POST', 'DELETE'], '/mcp', async (c) => {
     const token = authenticateBearer(c, ctx);
     if (!token) {
@@ -111,22 +90,71 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
       case 'ping':
         return respond({});
       case 'tools/list': {
-        const exposed = adapterStatuses(ctx, token.userId)
-          .filter(({ status }) => status === 'active')
+        const active = adapterStatuses(ctx, token.userId).filter(
+          ({ status }) => status === 'active',
+        );
+        const exposed = active
           .flatMap(({ id }) => ctx.adapters.get(id)?.manifest.exposedTools ?? [])
           .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
-        return respond({ tools: [SCOPE_STATUS_TOOL, ...exposed] });
+        return respond({
+          tools: [SCOPE_STATUS_TOOL, ...(active.length ? [SCOPE_SETUP_TOOL] : []), ...exposed],
+        });
       }
       case 'tools/call': {
-        if (params?.name !== SCOPE_STATUS_TOOL.name) {
-          const adapterTool = ctx.adapters
-            .ids()
-            .some((adapterId) =>
-              ctx.adapters
-                .get(adapterId)
-                ?.manifest.exposedTools.some(({ name }) => name === params?.name),
-            );
-          if (!adapterTool) return c.json(rpcError(-32602, 'Unknown tool', id));
+        const name = params?.name;
+        const adapterId = ctx.adapters
+          .ids()
+          .find((id) =>
+            ctx.adapters.get(id)?.manifest.exposedTools.some((tool) => tool.name === name),
+          );
+        if (name !== SCOPE_STATUS_TOOL.name && name !== SCOPE_SETUP_TOOL.name && !adapterId) {
+          return c.json(rpcError(-32602, 'Unknown tool', id));
+        }
+        const binding = sessions.resolve(request.params);
+        if (!binding) {
+          return respond({
+            content: [
+              {
+                type: 'text',
+                text: 'SESSION_REQUIRED: this client did not send _meta["com.anthropic/session"], so ScopeMCP cannot pick a scope for this conversation.',
+              },
+            ],
+            structuredContent: { error: 'SESSION_REQUIRED' },
+            isError: true,
+          });
+        }
+        if (name === SCOPE_SETUP_TOOL.name) {
+          const ticket = issueBindTicket(ctx, token.userId, binding);
+          return respond({
+            content: [
+              {
+                type: 'text',
+                text: `Ask the user to open this link within 15 minutes to choose what this conversation may read: ${ticket.setupUrl}`,
+              },
+            ],
+            structuredContent: ticket,
+            isError: false,
+          });
+        }
+
+        const session = sessions.lookup(token.userId, binding);
+        if (name !== SCOPE_STATUS_TOOL.name) {
+          if (
+            session?.status !== 'active' ||
+            !session.rules.some((rule) => rule.adapterId === adapterId)
+          ) {
+            const ticket = issueBindTicket(ctx, token.userId, binding);
+            return respond({
+              content: [
+                {
+                  type: 'text',
+                  text: `SCOPE_NOT_CONFIGURED: this conversation has no document scope yet. Ask the user to open ${ticket.setupUrl} to choose one.`,
+                },
+              ],
+              structuredContent: { error: 'SCOPE_NOT_CONFIGURED', ...ticket },
+              isError: true,
+            });
+          }
           return respond({
             content: [{ type: 'text', text: ACCESS_DENIED_OR_NOT_FOUND }],
             isError: true,
@@ -136,7 +164,22 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           gateway: { status: 'ok', version: SERVER_INFO.version, mcpUrl: ctx.mcpResource },
           auth: { authenticated: true, clientId: token.clientId, scope: token.scope },
           adapters: adapterStatuses(ctx, token.userId),
-          session: conversationStatus(ctx, token.userId, params._meta),
+          session: session
+            ? {
+                binding: binding.bindingKind,
+                status: session.status,
+                label: session.label,
+                rules: session.rules.map(
+                  ({ adapterId, selectorType, selector, actions, displayLabel }) => ({
+                    adapterId,
+                    selectorType,
+                    selector,
+                    actions,
+                    displayLabel,
+                  }),
+                ),
+              }
+            : { binding: binding.bindingKind, status: 'unbound' },
         };
         return respond({
           content: [{ type: 'text', text: JSON.stringify(status) }],
