@@ -8,6 +8,12 @@ export {
   type SessionBinding,
   SessionResolver,
 } from './session-resolver.js';
+export {
+  ACCESS_DENIED_OR_NOT_FOUND,
+  OPAQUE_ERROR,
+  runAdapterTool,
+  writeAuditLog,
+} from './tool-call.js';
 export { upstreamUrl } from './upstream-http.js';
 export { UpstreamConnector, UpstreamOAuthStateError } from './upstream-oauth.js';
 export {

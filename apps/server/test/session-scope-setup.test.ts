@@ -185,6 +185,7 @@ it('isolates two conversations and replaces only the re-bound conversation rules
 it('offers a fresh setup link for unbound, revoked, and empty scopes without invoking Notion', async () => {
   const links = new Set();
   async function needsScope(tool: string, args: object) {
+    const calls = mock.counts.toolCalls;
     const denied = await callTool(tool, meta(A), args);
     expect(denied).toMatchObject({
       isError: true,
@@ -201,7 +202,7 @@ it('offers a fresh setup link for unbound, revoked, and empty scopes without inv
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(await response.text()).not.toContain(A);
-    expect(mock.counts.toolCalls).toBe(0);
+    expect(mock.counts.toolCalls).toBe(calls);
   }
 
   expect((await callTool('scope_status', meta(A))).structuredContent.session).toEqual({
