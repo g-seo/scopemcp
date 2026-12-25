@@ -1,9 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type Database, openDatabase } from '@scopemcp/core';
+import { AdapterRegistry, type Database, openDatabase } from '@scopemcp/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
+import { BASE } from './helpers.js';
 
 describe('createApp', () => {
   let dir: string;
@@ -18,7 +19,7 @@ describe('createApp', () => {
     writeFileSync(join(webDist, 'assets', 'app.js'), 'export {};');
     writeFileSync(join(dir, 'secret.txt'), 'outside web root');
     db = openDatabase(':memory:');
-    app = createApp({ db, webDist });
+    app = createApp({ db, webDist, publicBaseUrl: BASE, adapters: new AdapterRegistry() });
   });
 
   afterEach(() => {
@@ -40,7 +41,7 @@ describe('createApp', () => {
     expect(root.status).toBe(302);
     expect(root.headers.get('location')).toBe('/ui/');
 
-    for (const path of ['/ui/', '/ui/approvals/123']) {
+    for (const path of ['/ui/', '/ui/setup', '/ui/login', '/ui/approvals/123']) {
       const res = await app.request(path);
       expect(res.status).toBe(200);
       expect(await res.text()).toContain('<title>ScopeMCP</title>');
@@ -48,7 +49,11 @@ describe('createApp', () => {
     expect(await (await app.request('/ui/assets/app.js')).text()).toBe('export {};');
   });
 
-  it.each(['/mcp', '/api/unknown', '/.well-known/unknown', '/ui/assets/missing.js'])(
+  it('requires authentication for GET /mcp', async () => {
+    expect((await app.request('/mcp')).status).toBe(401);
+  });
+
+  it.each(['/api/unknown', '/.well-known/unknown', '/ui/assets/missing.js'])(
     'returns 404 for %s',
     async (path) => {
       expect((await app.request(path)).status).toBe(404);

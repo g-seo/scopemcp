@@ -4,8 +4,8 @@ ScopeMCP is a self-hosted MCP gateway that limits which documents an AI agent ca
 separately for each conversation. You choose the pages or folders for a conversation. The
 agent can then search and read only those, live from the original service.
 
-> **Status:** early development. The project structure, adapter contract and database schema
-> exist. The gateway does not serve MCP requests yet, and there is no release.
+> **Status:** early development. The gateway supports OAuth 2.1 client connections and
+> the `scope_status` MCP tool. Notion data access is planned for later Stage 1a issues.
 
 ```text
 Claude / ChatGPT -> ScopeMCP (OAuth 2.1 + policy gateway) -> Notion MCP / Google Drive MCP
@@ -44,6 +44,9 @@ pnpm dev               # gateway on :3000, web UI on http://localhost:5173/ui/
 | `pnpm db:generate` | Create a migration after a change to the DB schema |
 
 To run the production build, use `pnpm build && pnpm start` and open http://127.0.0.1:3000.
+On first run, open `/ui/setup` to create the admin account. The MCP endpoint is
+`${PUBLIC_BASE_URL}/mcp`, which defaults to `http://127.0.0.1:3000/mcp`. Set
+`PUBLIC_BASE_URL` to your public HTTPS origin for remote clients such as Claude.
 To change the settings, copy [.env.example](.env.example) to `.env`.
 
 ### Docker

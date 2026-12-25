@@ -1,21 +1,22 @@
-import { serve } from '@hono/node-server';
 import { notionAdapter } from '@scopemcp/adapter-notion';
-import { AdapterRegistry, openDatabase } from '@scopemcp/core';
-import { createApp } from './app.js';
+import { AdapterRegistry } from '@scopemcp/core';
 import { loadConfig } from './config.js';
+import { startServer } from './server.js';
 
 const config = loadConfig();
 const adapters = new AdapterRegistry([notionAdapter]);
-const db = openDatabase(config.databasePath);
-const app = createApp({ db, webDist: config.webDist });
+const server = await startServer(config, { adapters });
 
-const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
-  console.log(`ScopeMCP listening on http://${config.host}:${info.port}`);
-  console.log(`Adapters: ${adapters.ids().join(', ')}`);
-});
+console.log(`ScopeMCP listening on ${config.host}:${config.port}`);
+console.log(`Public URL: ${config.publicBaseUrl}`);
+console.log(`MCP endpoint: ${config.publicBaseUrl}/mcp`);
+console.log(`Adapters: ${adapters.ids().join(', ')}`);
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
-    server.close(() => db.$client.close());
+    server.close().catch((error: unknown) => {
+      console.error(error);
+      process.exitCode = 1;
+    });
   });
 }

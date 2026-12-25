@@ -1,15 +1,37 @@
 import { serveStatic } from '@hono/node-server/serve-static';
-import type { Database } from '@scopemcp/core';
+import type { AdapterRegistry, Database } from '@scopemcp/core';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { registerControlPlane } from './control-plane.js';
+import { registerMcp } from './mcp.js';
+import { registerOAuth } from './oauth.js';
 
 export interface AppDependencies {
   db: Database;
   /** Absolute path of the built web UI. */
   webDist: string;
+  publicBaseUrl: string;
+  adapters: AdapterRegistry;
+  now?: () => number;
 }
 
-export function createApp({ db, webDist }: AppDependencies): Hono {
+export type GatewayContext = Required<Omit<AppDependencies, 'webDist'>> & { mcpResource: string };
+
+export function createApp({
+  db,
+  webDist,
+  publicBaseUrl,
+  adapters,
+  now = Date.now,
+}: AppDependencies): Hono {
+  const ctx: GatewayContext = {
+    db,
+    publicBaseUrl,
+    mcpResource: `${publicBaseUrl}/mcp`,
+    adapters,
+    now,
+  };
   const app = new Hono();
 
   app.get('/healthz', (c) => {
@@ -20,6 +42,20 @@ export function createApp({ db, webDist }: AppDependencies): Hono {
       return c.json({ status: 'unavailable' }, 503);
     }
   });
+
+  const protocolCors = cors({
+    origin: '*',
+    allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['Authorization', 'Content-Type', 'Mcp-Session-Id', 'Mcp-Protocol-Version'],
+    exposeHeaders: ['Mcp-Session-Id', 'WWW-Authenticate'],
+    maxAge: 600,
+  });
+  for (const path of ['/mcp', '/token', '/register', '/.well-known/*']) {
+    app.use(path, protocolCors);
+  }
+  registerControlPlane(app, ctx);
+  registerOAuth(app, ctx);
+  registerMcp(app, ctx);
 
   app.get('/', (c) => c.redirect('/ui/'));
 
