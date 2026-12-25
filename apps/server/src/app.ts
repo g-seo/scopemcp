@@ -3,6 +3,7 @@ import type { AdapterRegistry, Database } from '@scopemcp/core';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { registerBindRoutes } from './bind.js';
 import { registerControlPlane } from './control-plane.js';
 import { registerMcp } from './mcp.js';
 import { registerOAuth } from './oauth.js';
@@ -65,6 +66,7 @@ export function createApp({
   }
   registerControlPlane(app, ctx);
   registerUpstreamRoutes(app, ctx);
+  registerBindRoutes(app, ctx);
   registerOAuth(app, ctx);
   registerMcp(app, ctx);
 

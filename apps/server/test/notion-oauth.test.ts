@@ -131,9 +131,17 @@ describe.each(['HTTP', 'in-process'] as const)('Notion OAuth connection (%s)', (
       return result.tools.map(({ name }) => name);
     };
     const call = async (name: string) =>
-      (await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name } })).json();
+      (
+        await rpc({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name, _meta: { 'com.anthropic/session': 'v1.notion-oauth-test' } },
+        })
+      ).json();
     expect(await tools()).toEqual([
       'scope_status',
+      'scope_setup',
       'notion_search',
       'notion_fetch',
       'notion_query_database',
@@ -142,7 +150,13 @@ describe.each(['HTTP', 'in-process'] as const)('Notion OAuth connection (%s)', (
       result: { structuredContent: { adapters: [{ status: 'active' }] } },
     });
     expect(await call('notion_fetch')).toMatchObject({
-      result: { content: [{ type: 'text', text: 'ACCESS_DENIED_OR_NOT_FOUND' }], isError: true },
+      result: {
+        isError: true,
+        structuredContent: {
+          error: 'SCOPE_NOT_CONFIGURED',
+          setupUrl: expect.stringContaining(`${BASE}/ui/bind?ticket=`),
+        },
+      },
     });
     expect(mock.counts.toolCalls).toBe(0);
 

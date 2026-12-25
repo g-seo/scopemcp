@@ -5,7 +5,8 @@ separately for each conversation. You choose the pages or folders for a conversa
 agent can then search and read only those, live from the original service.
 
 > **Status:** early development. The gateway supports OAuth 2.1 client connections and
-> the `scope_status` MCP tool. You can connect a Notion account from the dashboard.
+> the `scope_status` and `scope_setup` MCP tools. You can connect Notion from the dashboard
+> and choose a document scope for each Claude conversation through `/ui/bind`.
 > Notion data access is planned for later Stage 1a issues.
 
 ```text

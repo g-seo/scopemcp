@@ -27,6 +27,7 @@ export async function startMockNotionUpstream({ http = true } = {}) {
     },
     counts,
     toolCallTokens,
+    toolResult: null as null | ((name: string, args: unknown) => unknown),
     refreshFailure: null as null | 'invalid_grant' | 'server_error',
     refreshDelayMs: 0,
     exchangeDelayMs: 0,
@@ -185,7 +186,10 @@ export async function startMockNotionUpstream({ http = true } = {}) {
       const content = [
         { type: 'text', text: JSON.stringify({ tool: params.name, args: params.arguments }) },
       ];
-      const rpc = { jsonrpc: '2.0', id, result: { content } };
+      const result = mock.toolResult
+        ? mock.toolResult(String(params.name), params.arguments)
+        : { content };
+      const rpc = { jsonrpc: '2.0', id, result };
       if (!mock.sse) return send(200, rpc);
       const events = new ReadableStream<Uint8Array>({
         start(controller) {

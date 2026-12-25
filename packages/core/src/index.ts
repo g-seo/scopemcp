@@ -1,6 +1,13 @@
 export { AdapterRegistry } from './adapter-registry.js';
 export { type Database, openDatabase } from './db/client.js';
 export * as schema from './db/schema.js';
+export { isPlainObject, validateSelector } from './selector.js';
+export {
+  ANTHROPIC_SESSION_META_KEY,
+  resolveSessionBinding,
+  type SessionBinding,
+  SessionResolver,
+} from './session-resolver.js';
 export { upstreamUrl } from './upstream-http.js';
 export { UpstreamConnector, UpstreamOAuthStateError } from './upstream-oauth.js';
 export {
