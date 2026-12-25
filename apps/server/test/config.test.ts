@@ -10,3 +10,28 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ PORT })).toThrow(/PORT/);
   });
 });
+
+describe('publicBaseUrl', () => {
+  it.each(['0.0.0.0', '::', '[::]', undefined])('advertises loopback for HOST=%s', (HOST) => {
+    expect(loadConfig({ HOST }).publicBaseUrl).toBe('http://127.0.0.1:3000');
+  });
+
+  it.each([
+    [{ HOST: '192.168.1.5', PORT: '8080' }, 'http://192.168.1.5:8080'],
+    [{ HOST: '2001:db8::1' }, 'http://[2001:db8::1]:3000'],
+    [{ PUBLIC_BASE_URL: ' https://scope.example.com/ ' }, 'https://scope.example.com'],
+  ])('derives the public origin from %j', (env, expected) => {
+    expect(loadConfig(env).publicBaseUrl).toBe(expected);
+  });
+
+  it.each([
+    'ftp://x',
+    'https://x/sub',
+    'https://x/?a=1',
+    'https://x/#',
+    'https://user:pass@x',
+    'not a url',
+  ])('rejects PUBLIC_BASE_URL=%s', (PUBLIC_BASE_URL) => {
+    expect(() => loadConfig({ PUBLIC_BASE_URL })).toThrow(/PUBLIC_BASE_URL/);
+  });
+});
