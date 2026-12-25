@@ -4,10 +4,12 @@ ScopeMCP is a self-hosted MCP gateway that limits which documents an AI agent ca
 separately for each conversation. You choose the pages or folders for a conversation. The
 agent can then search and read only those, live from the original service.
 
-> **Status:** Stage 1a supports connecting Claude to Notion through OAuth 2.1 and choosing
-> a read scope for each conversation through `/ui/bind`. The `scope_request_expansion` MCP
-> tool sends requests to the web approval queue. The dashboard also provides per-conversation
-> scope revocation, a metadata-only audit viewer, and a client protection checklist.
+> **Status:** Stage 1b supports Claude and ChatGPT × Notion over OAuth 2.1 with dynamic
+> client registration (`none`, `client_secret_post`, and `client_secret_basic`), PKCE S256,
+> and RFC 9207 `iss`. Conversations can have separate scopes through
+> `_meta["com.anthropic/session"]` and `_meta["openai/session"]`. Profile URLs and signed
+> session codes support clients without host session metadata. Use the web UI to manage scopes,
+> decide expansion requests, and review metadata-only audit logs.
 
 ```text
 Claude / ChatGPT -> ScopeMCP (OAuth 2.1 + policy gateway) -> Notion MCP / Google Drive MCP
@@ -18,7 +20,7 @@ Claude / ChatGPT -> ScopeMCP (OAuth 2.1 + policy gateway) -> Notion MCP / Google
 | Stage | Clients × services                |
 | ----- | --------------------------------- |
 | 1a    | Claude × Notion                   |
-| 1b    | ChatGPT × Notion                  |
+| 1b    | Claude and ChatGPT × Notion       |
 | 2     | Claude and ChatGPT × Google Drive |
 
 ## Protection boundary
@@ -48,12 +50,32 @@ pnpm dev               # gateway on :3000, web UI on http://localhost:5173/ui/
 To run the production build, use `pnpm build && pnpm start` and open http://127.0.0.1:3000.
 On first run, open `/ui/setup` to create the admin account. The MCP endpoint is
 `${PUBLIC_BASE_URL}/mcp`, which defaults to `http://127.0.0.1:3000/mcp`. Set
-`PUBLIC_BASE_URL` to your public HTTPS origin for remote clients such as Claude.
+`PUBLIC_BASE_URL` to your public HTTPS origin for remote clients such as Claude and ChatGPT.
 To change the settings, copy [.env.example](.env.example) to `.env`.
 
 After 10 failed sign-ins for one email, or 200 failed sign-ins in total, within 15 minutes,
 `/api/login` returns HTTP 429 until the window passes. Lockouts are kept in memory, so
 restarting the server clears them.
+
+### Clients and sessions
+
+- Connect Claude or ChatGPT to `${PUBLIC_BASE_URL}/mcp` for per-conversation scopes.
+  Follow the setup link from `scope_setup` to select the Notion pages for that conversation.
+- Create a Profile URL in `/ui/sessions` and copy the endpoint
+  `${PUBLIC_BASE_URL}/mcp/p/<slug>`. The URL selects the profile and takes precedence over
+  host metadata. The OAuth client must support the RFC 8707 `resource` parameter and request
+  the exact endpoint as its resource. Tokens issued without `resource` work only on `/mcp`
+  and receive HTTP 401 on `/mcp/p/` endpoints.
+- Create a signed session code (`scp_...`) in `/ui/sessions`. Pass it as the
+  `session_token` tool argument on `/mcp`. The first OAuth client to use the code binds
+  the session to its client ID. If the client re-registers, use **클라이언트 연결 초기화**
+  to let the next client claim the binding. Revoking the session also clears the binding.
+  Keep codes private. Existing codes stay valid across rotation while their signing key
+  remains in `VAULT_PREVIOUS_KEYS`.
+- Combining a code with host metadata or a Profile URL, using a code bound to a different
+  OAuth client, or switching signed sessions within the same `Mcp-Session-Id` is denied
+  with `SESSION_HOPPING_DETECTED`. Sending both host session keys on `/mcp` without a code
+  is denied with `AMBIGUOUS_SESSION_META`.
 
 ### Notion connection
 
@@ -107,6 +129,19 @@ volume.
 - In a real Claude.ai conversation connected over public HTTPS, request a scope expansion.
   Approve it in the browser, verify Claude can read the document, then revoke the rule and
   verify Claude can no longer fetch it through ScopeMCP.
+- On ChatGPT.com, enable developer mode and add a custom connector with the public HTTPS
+  `/mcp` URL. Complete dynamic client registration and OAuth consent. Confirm that the
+  connector discovers the Notion and scope tools with their read-only, destructive, and
+  open-world annotations.
+- Open two ChatGPT chats and bind each to a different Notion scope. Verify that each chat
+  can search and fetch within its own scope and cannot read the other chat's documents.
+  Observe whether `_meta["openai/session"]` stays stable through a long conversation and
+  after reloading the chat.
+- In one ChatGPT chat, request a scope expansion and approve it in the web UI. Verify that
+  the chat can read the added document, then revoke the rule and verify that access ends.
+- Try a `/mcp/p/<slug>` Profile URL in ChatGPT and record whether the OAuth flow sends the
+  exact URL as the RFC 8707 `resource`. If it omits the parameter, verify that the
+  profile endpoint returns HTTP 401.
 
 ## Documents
 
