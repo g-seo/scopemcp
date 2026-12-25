@@ -1,5 +1,13 @@
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { and, eq } from 'drizzle-orm';
@@ -100,6 +108,47 @@ describe('TokenVault', () => {
     expect(JSON.parse(loaded?.version ?? '').key_id).toBe('k2');
     expect(loaded?.credentials).toEqual(credentials);
     expect(() => currentOnly.loadCredentials('u2', 'notion')).toThrow(VaultDecryptionError);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'enforces private permissions on the generated vault key only',
+    () => {
+      const keyPath = vaultKeyFilePath(databasePath);
+      const key = readFileSync(keyPath);
+      for (const mode of [0o600, 0o400]) {
+        chmodSync(keyPath, mode);
+        expect(loadVaultKeyring({ databasePath }).current.key).toEqual(key);
+      }
+      for (const mode of [0o640, 0o604, 0o660, 0o666, 0o644]) {
+        chmodSync(keyPath, mode);
+        expect(() => loadVaultKeyring({ databasePath })).toThrow(/group or others/);
+      }
+      const secret = join(dir, 'secret.key');
+      writeFileSync(secret, key.toString('base64'));
+      chmodSync(secret, 0o644);
+      for (const file of [secret, keyPath]) {
+        expect(
+          loadVaultKeyring({ databasePath, env: { VAULT_MASTER_KEY_FILE: file } }).current.key,
+        ).toEqual(key);
+      }
+      chmodSync(keyPath, 0o600);
+    },
+  );
+
+  it('loads credentials with an optional revocation endpoint', () => {
+    expect(vault.loadCredentials('u1', 'notion')?.credentials).toEqual(credentials);
+    const revocationEndpoint = 'https://mcp.notion.com/token';
+    vault.saveCredentials('u1', 'notion', { ...credentials, revocationEndpoint }, 2);
+    expect(vault.loadCredentials('u1', 'notion')?.credentials.revocationEndpoint).toBe(
+      revocationEndpoint,
+    );
+
+    const { keyId, blob } = vault.encrypt('u1', 'notion', {
+      ...credentials,
+      revocationEndpoint: 42,
+    });
+    db.update(rows).set({ keyId, encryptedBlob: blob }).run();
+    expect(() => vault.loadCredentials('u1', 'notion')).toThrow(VaultDecryptionError);
   });
 
   it('rejects modified envelopes and ciphertext copied to another owner or adapter', () => {

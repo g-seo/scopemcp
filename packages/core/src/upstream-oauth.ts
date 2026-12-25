@@ -3,7 +3,7 @@ import { and, eq, lte } from 'drizzle-orm';
 import type { Database } from './db/client.js';
 import { upstreamOauthStates as states } from './db/schema.js';
 import { asRecord, readTokenResponse, tokenRequest, upstreamUrl } from './upstream-http.js';
-import type { TokenVault, UpstreamClient } from './vault.js';
+import { type TokenVault, type UpstreamClient, VaultDecryptionError } from './vault.js';
 
 export class UpstreamOAuthStateError extends Error {
   constructor() {
@@ -15,7 +15,9 @@ interface PendingAuthorization {
   codeVerifier: string;
   client: UpstreamClient;
   tokenEndpoint: string;
+  revocationEndpoint?: string | null;
   issuer: string;
+  issParameterSupported?: boolean;
   resource: string;
   mcpEndpoint: string;
   redirectUri: string;
@@ -59,6 +61,7 @@ export class UpstreamConnector {
   private readonly fetch: typeof globalThis.fetch;
   private readonly now: () => number;
   private readonly requestTimeoutMs: number;
+  private readonly revocationTimeoutMs: number;
   private readonly stateTtlMs: number;
 
   constructor({
@@ -67,6 +70,7 @@ export class UpstreamConnector {
     fetch = globalThis.fetch,
     now = Date.now,
     requestTimeoutMs = 15_000,
+    revocationTimeoutMs = 5_000,
     stateTtlMs = 600_000,
   }: {
     db: Database;
@@ -74,6 +78,7 @@ export class UpstreamConnector {
     fetch?: typeof globalThis.fetch;
     now?: () => number;
     requestTimeoutMs?: number;
+    revocationTimeoutMs?: number;
     stateTtlMs?: number;
   }) {
     this.db = db;
@@ -81,6 +86,7 @@ export class UpstreamConnector {
     this.fetch = fetch;
     this.now = now;
     this.requestTimeoutMs = requestTimeoutMs;
+    this.revocationTimeoutMs = revocationTimeoutMs;
     this.stateTtlMs = stateTtlMs;
   }
 
@@ -162,6 +168,10 @@ export class UpstreamConnector {
     }
     const authorization = upstreamUrl(metadata.authorization_endpoint);
     const tokenEndpoint = upstreamUrl(metadata.token_endpoint).href;
+    const revocationEndpoint =
+      metadata.revocation_endpoint === undefined
+        ? null
+        : upstreamUrl(metadata.revocation_endpoint).href;
     const client = dcrClient(
       await this.readMetadata(upstreamUrl(metadata.registration_endpoint), {
         method: 'POST',
@@ -181,7 +191,9 @@ export class UpstreamConnector {
       codeVerifier,
       client,
       tokenEndpoint,
+      revocationEndpoint,
       issuer,
+      issParameterSupported: metadata.authorization_response_iss_parameter_supported === true,
       resource,
       mcpEndpoint,
       redirectUri,
@@ -257,7 +269,9 @@ export class UpstreamConnector {
         row.keyId,
         row.encryptedBlob,
       ) as PendingAuthorization;
-      if (iss !== undefined && iss !== pending.issuer) throw new UpstreamOAuthStateError();
+      if ((iss !== undefined || pending.issParameterSupported === true) && iss !== pending.issuer) {
+        throw new UpstreamOAuthStateError();
+      }
       const response = await tokenRequest(
         this.fetch,
         pending.tokenEndpoint,
@@ -284,7 +298,14 @@ export class UpstreamConnector {
         this.vault.saveCredentials(
           userId,
           adapterId,
-          { ...tokens, client, tokenEndpoint, resource, mcpEndpoint },
+          {
+            ...tokens,
+            client,
+            tokenEndpoint,
+            resource,
+            mcpEndpoint,
+            revocationEndpoint: pending.revocationEndpoint ?? null,
+          },
           this.now(),
         );
         tx.delete(states).where(owned).run();
@@ -294,10 +315,50 @@ export class UpstreamConnector {
     }
   }
 
-  disconnect(userId: string, adapterId: string): void {
-    this.db.transaction((tx) => {
+  async disconnect(userId: string, adapterId: string): Promise<{ upstreamRevoked: boolean }> {
+    const snapshot = this.db.transaction((tx) => {
+      let credentials = null;
+      try {
+        credentials = this.vault.loadCredentials(userId, adapterId)?.credentials ?? null;
+      } catch (error) {
+        if (!(error instanceof VaultDecryptionError)) throw error;
+      }
       this.vault.deleteCredentials(userId, adapterId);
       tx.delete(states).where(owner(userId, adapterId)).run();
+      return credentials;
     });
+    if (!snapshot?.revocationEndpoint) return { upstreamRevoked: false };
+
+    const { revocationEndpoint, client, refreshToken, accessToken } = snapshot;
+    const requests: Promise<boolean>[] = [];
+    if (refreshToken) {
+      requests.push(this.revokeToken(revocationEndpoint, client, refreshToken, 'refresh_token'));
+    }
+    if (accessToken) {
+      requests.push(this.revokeToken(revocationEndpoint, client, accessToken, 'access_token'));
+    }
+    const results = await Promise.all(requests);
+    return { upstreamRevoked: results.length > 0 && results.every(Boolean) };
+  }
+
+  private async revokeToken(
+    endpoint: string,
+    client: UpstreamClient,
+    token: string,
+    hint: string,
+  ): Promise<boolean> {
+    try {
+      const response = await tokenRequest(
+        this.fetch,
+        endpoint,
+        client,
+        { token, token_type_hint: hint },
+        this.revocationTimeoutMs,
+      );
+      await response.body?.cancel();
+      return response.ok;
+    } catch {
+      return false;
+    }
   }
 }

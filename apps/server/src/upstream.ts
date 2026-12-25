@@ -20,17 +20,19 @@ export function createUpstreamServices({
   vaultKeyring,
   now,
   fetch,
+  revocationTimeoutMs,
 }: {
   db: Database;
   vaultKeyring: VaultKeyring;
   now?: () => number;
   fetch?: typeof globalThis.fetch;
+  revocationTimeoutMs?: number;
 }): UpstreamServices {
   const vault = new TokenVault(db, vaultKeyring);
   return {
     vault,
     transport: new UpstreamTransport({ vault, now, fetch }),
-    connector: new UpstreamConnector({ db, vault, now, fetch }),
+    connector: new UpstreamConnector({ db, vault, now, fetch, revocationTimeoutMs }),
   };
 }
 
@@ -101,10 +103,10 @@ export function registerUpstreamRoutes(app: Hono, ctx: GatewayContext) {
     }
   });
 
-  app.post('/api/adapters/:adapterId/disconnect', requireCsrf, (c) => {
+  app.post('/api/adapters/:adapterId/disconnect', requireCsrf, async (c) => {
     const adapterId = c.req.param('adapterId');
     if (!ctx.adapters.get(adapterId)) return c.json({ error: 'not_found' }, 404);
-    connector.disconnect(c.get('humanSession').userId, adapterId);
-    return c.json({ ok: true });
+    const { upstreamRevoked } = await connector.disconnect(c.get('humanSession').userId, adapterId);
+    return c.json({ ok: true, upstreamRevoked });
   });
 }

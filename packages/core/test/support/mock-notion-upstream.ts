@@ -12,7 +12,14 @@ type Tokens = {
 
 export async function startMockNotionUpstream({ http = true } = {}) {
   let url = 'http://127.0.0.1:9876';
-  const counts = { register: 0, authorize: 0, codeExchange: 0, refresh: 0, toolCalls: 0 };
+  const counts = {
+    register: 0,
+    authorize: 0,
+    codeExchange: 0,
+    refresh: 0,
+    toolCalls: 0,
+    revoke: 0,
+  };
   const clients = new Map<string, string>();
   const codes = new Map<string, URLSearchParams>();
   const accessTokens = new Set<string>();
@@ -32,6 +39,11 @@ export async function startMockNotionUpstream({ http = true } = {}) {
     refreshFailure: null as null | 'invalid_grant' | 'server_error',
     refreshDelayMs: 0,
     exchangeDelayMs: 0,
+    issParameterSupported: true,
+    revocationEndpoint: 'token' as 'token' | 'revoke' | null,
+    revocationStatus: (_hint: string | null): number => 200,
+    revocationDelayMs: 0,
+    revocationRequests: [] as URLSearchParams[],
     sse: false,
     expiresIn: 3600,
     lastAuthorizeParams: null as URLSearchParams | null,
@@ -79,6 +91,12 @@ export async function startMockNotionUpstream({ http = true } = {}) {
             code_challenge_methods_supported: ['S256'],
             response_types_supported: ['code'],
             grant_types_supported: ['authorization_code', 'refresh_token'],
+            ...(mock.issParameterSupported && {
+              authorization_response_iss_parameter_supported: true,
+            }),
+            ...(mock.revocationEndpoint && {
+              revocation_endpoint: `${url}/${mock.revocationEndpoint}`,
+            }),
           });
         }
         if (pathname === '/authorize') {
@@ -121,8 +139,29 @@ export async function startMockNotionUpstream({ http = true } = {}) {
         clients.set(clientId, registration.redirect_uris[0]);
         return send(201, { client_id: clientId });
       }
-      if (pathname === '/token') {
+      if (pathname === '/token' || pathname === '/revoke') {
         const params = new URLSearchParams(body);
+        if (
+          (pathname === '/revoke' && mock.revocationEndpoint === 'revoke') ||
+          (pathname === '/token' &&
+            mock.revocationEndpoint === 'token' &&
+            params.has('token') &&
+            !params.has('grant_type'))
+        ) {
+          counts.revoke++;
+          mock.revocationRequests.push(params);
+          if (mock.revocationDelayMs) {
+            await setTimeout(mock.revocationDelayMs, undefined, { signal: req.signal });
+          }
+          const status = mock.revocationStatus(params.get('token_type_hint'));
+          const token = params.get('token') ?? '';
+          if (status >= 200 && status < 300) {
+            accessTokens.delete(token);
+            refreshTokens.delete(token);
+          }
+          return new Response(null, { status });
+        }
+        if (pathname !== '/token') return send(404, {});
         const clientId = params.get('client_id') ?? '';
         const invalidGrant = () => send(400, { error: 'invalid_grant' });
         if (params.get('resource') !== mock.mcpUrl || !clientId) return invalidGrant();
@@ -209,6 +248,7 @@ export async function startMockNotionUpstream({ http = true } = {}) {
       });
       return new Response(events, { headers: { 'Content-Type': 'text/event-stream' } });
     } catch {
+      req.signal.throwIfAborted();
       return send(400, { error: 'invalid_request' });
     }
   }
