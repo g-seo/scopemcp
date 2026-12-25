@@ -1,0 +1,178 @@
+import { desc } from 'drizzle-orm';
+import {
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/sqlite-core';
+
+// All timestamps are Unix epoch milliseconds.
+// Every user-owned table carries user_id, even though the MVP serves a single user.
+
+// --- Users and web UI sessions (control plane) ---
+
+export const users = sqliteTable('users', {
+  id: text('id').primaryKey(),
+  email: text('email').notNull().unique(),
+  passwordHash: text('password_hash').notNull(),
+  createdAt: integer('created_at').notNull(),
+});
+
+const userId = () =>
+  text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' });
+
+export const webUiSessions = sqliteTable('web_ui_sessions', {
+  sessionHash: text('session_hash').primaryKey(),
+  userId: userId(),
+  csrfSecret: text('csrf_secret').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+});
+
+// --- OAuth 2.1 server for MCP clients (data plane) ---
+
+export const oauthClients = sqliteTable('oauth_clients', {
+  clientId: text('client_id').primaryKey(),
+  clientSecretHash: text('client_secret_hash'),
+  clientName: text('client_name').notNull(),
+  redirectUris: text('redirect_uris_json', { mode: 'json' }).$type<string[]>().notNull(),
+  authMethod: text('auth_method').notNull(),
+  createdAt: integer('created_at').notNull(),
+});
+
+export const oauthTokens = sqliteTable('oauth_tokens', {
+  tokenHash: text('token_hash').primaryKey(),
+  tokenType: text('token_type', { enum: ['access', 'refresh'] }).notNull(),
+  /** Reuse of a rotated refresh token revokes the whole family. */
+  familyId: text('family_id').notNull(),
+  clientId: text('client_id')
+    .notNull()
+    .references(() => oauthClients.clientId, { onDelete: 'cascade' }),
+  userId: userId(),
+  /** RFC 8707 audience. */
+  resource: text('resource').notNull(),
+  scope: text('scope').notNull(),
+  revokedAt: integer('revoked_at'),
+  expiresAt: integer('expires_at').notNull(),
+});
+
+// --- Encrypted upstream token vault ---
+
+export const upstreamCredentials = sqliteTable(
+  'upstream_credentials',
+  {
+    userId: userId(),
+    adapterId: text('adapter_id').notNull(),
+    /** Identifies the master key, for key rotation. */
+    keyId: text('key_id').notNull(),
+    /** JSON: {v, alg, key_id, iv, tag, data}. Never store a plaintext token here. */
+    encryptedBlob: text('encrypted_blob').notNull(),
+    status: text('status', { enum: ['active', 'reauth_required'] }).notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.adapterId] })],
+);
+
+// --- Work sessions, one per client conversation ---
+
+const bindingKind = () =>
+  text('binding_kind', {
+    enum: ['anthropic_session', 'openai_session', 'profile_url', 'signed_token'],
+  }).notNull();
+
+export const workSessions = sqliteTable(
+  'work_sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: userId(),
+    label: text('label').notNull(),
+    bindingKind: bindingKind(),
+    externalKey: text('external_key'),
+    status: text('status').notNull().default('active'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [uniqueIndex('uq_work_sessions_binding').on(t.userId, t.bindingKind, t.externalKey)],
+);
+
+const sessionId = () =>
+  text('session_id')
+    .notNull()
+    .references(() => workSessions.id, { onDelete: 'cascade' });
+
+export const bindTickets = sqliteTable('bind_tickets', {
+  ticketHash: text('ticket_hash').primaryKey(),
+  userId: userId(),
+  bindingKind: bindingKind(),
+  externalKey: text('external_key').notNull(),
+  usedAt: integer('used_at'),
+  expiresAt: integer('expires_at').notNull(),
+});
+
+// --- Access rules and approvals ---
+
+export const sessionScopeRules = sqliteTable(
+  'session_scope_rules',
+  {
+    id: text('id').primaryKey(),
+    userId: userId(),
+    sessionId: sessionId(),
+    adapterId: text('adapter_id').notNull(),
+    selectorType: text('selector_type').notNull(),
+    selector: text('selector_json', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+    actions: text('actions_json', { mode: 'json' }).$type<Array<'read' | 'write'>>().notNull(),
+    /** For the UI only. Never use it to decide access. */
+    displayLabel: text('display_label').notNull(),
+    addedVia: text('added_via', {
+      enum: ['initial_bind', 'ui_edit', 'expansion_approval'],
+    }).notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('idx_rules_session_adapter').on(t.sessionId, t.adapterId)],
+);
+
+export const approvalRequests = sqliteTable('approval_requests', {
+  id: text('id').primaryKey(),
+  userId: userId(),
+  sessionId: sessionId(),
+  adapterId: text('adapter_id').notNull(),
+  kind: text('kind', { enum: ['scope_expansion', 'write_action'] }).notNull(),
+  payload: text('payload_json', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+  reason: text('reason').notNull(),
+  /** For the web UI only. Never include it in an MCP response. */
+  csrfNonce: text('csrf_nonce').notNull(),
+  status: text('status', { enum: ['PENDING', 'APPROVED', 'DENIED', 'EXPIRED'] }).notNull(),
+  createdAt: integer('created_at').notNull(),
+  decidedAt: integer('decided_at'),
+  expiresAt: integer('expires_at').notNull(),
+});
+
+// --- Audit log: metadata only. Never store content, titles, snippets or tokens. ---
+// It has no foreign keys, so entries survive the deletion of a user or a session.
+
+export const auditLogs = sqliteTable(
+  'audit_logs',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    ts: integer('ts').notNull(),
+    userId: text('user_id').notNull(),
+    sessionId: text('session_id'),
+    /** An adapter ID, or 'gateway'. */
+    adapterId: text('adapter_id').notNull(),
+    tool: text('tool').notNull(),
+    action: text('action', { enum: ['read', 'write', 'admin'] }).notNull(),
+    targetId: text('target_id'),
+    decision: text('decision', {
+      enum: ['ALLOW', 'DENY', 'PENDING', 'APPROVED', 'REVOKED'],
+    }).notNull(),
+    reasonCode: text('reason_code').notNull(),
+    latencyMs: integer('latency_ms'),
+  },
+  (t) => [
+    index('idx_audit_user_ts').on(t.userId, desc(t.ts)),
+    index('idx_audit_session_ts').on(t.sessionId, desc(t.ts)),
+  ],
+);

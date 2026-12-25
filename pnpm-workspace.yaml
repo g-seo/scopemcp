@@ -1,0 +1,29 @@
+packages:
+  - packages/*
+  - apps/*
+
+catalog:
+  "@biomejs/biome": 2.6.12
+  "@hono/node-server": ^2.1.13
+  "@types/better-sqlite3": ^9.6.0
+  "@types/node": ^22.20.8
+  "@types/react": ^19.3.4
+  "@types/react-dom": ^19.3.0
+  "@vitejs/plugin-react": ^6.4.0
+  better-sqlite3: ^13.2.0
+  drizzle-kit: ^0.31.11
+  drizzle-orm: ^0.45.4
+  hono: ^5.0.5
+  react: ^19.3.1
+  react-dom: ^19.3.1
+  tsx: ^4.23.16
+  typescript: ^7.1.2
+  vite: ^8.4.6
+  vitest: ^5.1.2
+
+# Refuse versions that are too new, instead of adding exceptions automatically.
+minimumReleaseAgeStrict: true
+
+# esbuild works without its install script, because its binary is an optional dependency.
+allowBuilds:
+  esbuild: false

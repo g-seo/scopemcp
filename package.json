@@ -1,0 +1,31 @@
+{
+  "name": "scopemcp-monorepo",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/g-seo/scopemcp.git"
+  },
+  "packageManager": "pnpm@12.30.1",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter \"./apps/*\" run dev",
+    "build": "tsc -b && pnpm --filter @scopemcp/web run build",
+    "typecheck": "tsc -b",
+    "lint": "biome ci .",
+    "format": "biome check --write .",
+    "test": "vitest run",
+    "db:generate": "pnpm --filter @scopemcp/core run db:generate",
+    "start": "node --env-file-if-exists=.env apps/server/dist/main.js"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "catalog:",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

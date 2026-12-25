@@ -1,0 +1,19 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.log
+.DS_Store
+
+# Local configuration and data. The database holds encrypted credentials.
+.env
+.env.*
+!.env.example
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Local verification work. It contains real workspace identifiers: do not publish.
+/spikes/
+/verification/

@@ -1,0 +1,21 @@
+{
+  "name": "@scopemcp/adapter-notion",
+  "version": "0.0.0",
+  "private": true,
+  "description": "ScopeMCP adapter for the official Notion MCP server",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "@scopemcp/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@scopemcp/adapter-sdk": "workspace:*"
+  }
+}

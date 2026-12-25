@@ -1,0 +1,11 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/adapter-sdk" },
+    { "path": "packages/core" },
+    { "path": "packages/adapter-notion" },
+    { "path": "apps/server" },
+    { "path": "apps/web" },
+    { "path": "tsconfig.tests.json" }
+  ]
+}

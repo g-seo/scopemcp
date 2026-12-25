@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false,
+    "tsBuildInfoFile": "node_modules/.cache/tsconfig.tests.tsbuildinfo"
+  },
+  "include": ["packages/*/test", "packages/*/*.config.ts", "apps/server/test", "vitest.config.ts"],
+  "references": [
+    { "path": "packages/adapter-sdk" },
+    { "path": "packages/core" },
+    { "path": "packages/adapter-notion" },
+    { "path": "apps/server" }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "name": "@scopemcp/core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "ScopeMCP policy core and storage",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "@scopemcp/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "drizzle"
+  ],
+  "scripts": {
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@scopemcp/adapter-sdk": "workspace:*",
+    "better-sqlite3": "catalog:",
+    "drizzle-orm": "catalog:"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "catalog:",
+    "drizzle-kit": "catalog:"
+  }
+}

@@ -1,0 +1,13 @@
+services:
+  scopemcp:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      # Loopback only. Put a TLS reverse proxy or a tunnel in front for remote clients.
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - scopemcp-data:/data
+
+volumes:
+  scopemcp-data:
