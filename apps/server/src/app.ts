@@ -11,6 +11,41 @@ import { registerOAuth } from './oauth.js';
 import { registerSessionRoutes } from './sessions.js';
 import { registerUpstreamRoutes, type UpstreamServices } from './upstream.js';
 
+export interface SessionCapsStore {
+  forSession(sessionId: string): {
+    has(ref: string): Promise<boolean>;
+    grant(ref: string): Promise<void>;
+  };
+  has(sessionId: string, ref: string): boolean;
+  clear(sessionId: string): void;
+}
+
+export function createSessionCaps(): SessionCapsStore {
+  const caps = new Map<string, Set<string>>();
+  return {
+    forSession(sessionId) {
+      const refs = caps.get(sessionId) ?? new Set<string>();
+      caps.set(sessionId, refs);
+      return {
+        async has(ref) {
+          return refs.has(ref);
+        },
+        async grant(ref) {
+          // A tool call started before clear() cannot restore revoked grants.
+          if (caps.get(sessionId) === refs) refs.add(ref);
+        },
+      };
+    },
+    has(sessionId, ref) {
+      return caps.get(sessionId)?.has(ref) ?? false;
+    },
+    clear(sessionId) {
+      caps.get(sessionId)?.clear();
+      caps.delete(sessionId);
+    },
+  };
+}
+
 export interface AppDependencies {
   db: Database;
   /** Absolute path of the built web UI. */
@@ -19,6 +54,7 @@ export interface AppDependencies {
   adapters: AdapterRegistry;
   now?: () => number;
   approvalTtlMs?: number;
+  sessionCaps?: SessionCapsStore;
   upstream: UpstreamServices;
   notionMcpUrl?: string;
 }
@@ -35,6 +71,7 @@ export function createApp({
   adapters,
   now = Date.now,
   approvalTtlMs = APPROVAL_TTL_MS,
+  sessionCaps = createSessionCaps(),
   upstream,
   notionMcpUrl,
 }: AppDependencies): Hono {
@@ -45,6 +82,7 @@ export function createApp({
     adapters,
     now,
     approvalTtlMs,
+    sessionCaps,
     upstream,
     notionMcpUrl,
   };

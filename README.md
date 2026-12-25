@@ -51,6 +51,10 @@ On first run, open `/ui/setup` to create the admin account. The MCP endpoint is
 `PUBLIC_BASE_URL` to your public HTTPS origin for remote clients such as Claude.
 To change the settings, copy [.env.example](.env.example) to `.env`.
 
+After 10 failed sign-ins for one email, or 200 failed sign-ins in total, within 15 minutes,
+`/api/login` returns HTTP 429 until the window passes. Lockouts are kept in memory, so
+restarting the server clears them.
+
 ### Notion connection
 
 ScopeMCP encrypts Notion credentials in SQLite. By default it creates a 32-byte key at

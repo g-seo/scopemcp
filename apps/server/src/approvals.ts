@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { isPlainObject, schema, writeAuditLog } from '@scopemcp/core';
-import { and, desc, eq, gt } from 'drizzle-orm';
+import { type Database, isPlainObject, schema, writeAuditLog } from '@scopemcp/core';
+import { and, desc, eq, gt, inArray } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { GatewayContext } from './app.js';
 import { parseRules } from './bind.js';
@@ -10,6 +10,33 @@ import { randomToken, safeEqual } from './security.js';
 const { approvalRequests, sessionScopeRules, workSessions } = schema;
 export const APPROVAL_TTL_MS = 15 * 60 * 1000;
 const EXPANSION_TOOL = 'scope_request_expansion';
+
+function sameResourceRules(
+  tx: Pick<Database, 'select'>,
+  {
+    userId,
+    sessionId,
+    adapterId,
+    resourceId,
+  }: { userId: string; sessionId: string; adapterId: string; resourceId: unknown },
+) {
+  return tx
+    .select({ id: sessionScopeRules.id, selector: sessionScopeRules.selector })
+    .from(sessionScopeRules)
+    .where(
+      and(
+        eq(sessionScopeRules.userId, userId),
+        eq(sessionScopeRules.sessionId, sessionId),
+        eq(sessionScopeRules.adapterId, adapterId),
+      ),
+    )
+    .all()
+    .filter(({ selector }) => selector.resourceId === resourceId);
+}
+
+function covers(existing: Record<string, unknown>, requested: Record<string, unknown>) {
+  return existing.includeDescendants === true || requested.includeDescendants !== true;
+}
 
 export function createExpansionRequest(
   ctx: GatewayContext,
@@ -39,6 +66,15 @@ export function createExpansionRequest(
         .where(and(eq(workSessions.id, sessionId), eq(workSessions.userId, userId)))
         .get();
       if (session?.status !== 'active') return { error: 'SCOPE_NOT_CONFIGURED' } as const;
+      const same = sameResourceRules(tx, {
+        userId,
+        sessionId,
+        adapterId,
+        resourceId: rule.selector.resourceId,
+      });
+      if (same.some(({ selector }) => covers(selector, rule.selector))) {
+        return { error: 'ALREADY_ALLOWED' } as const;
+      }
       const now = ctx.now();
       tx.insert(approvalRequests)
         .values({
@@ -178,6 +214,7 @@ export function registerApprovalRoutes(app: Hono, ctx: GatewayContext) {
           const adapter = ctx.adapters.get(row.adapterId);
           const rule = adapter && parseRules([row.payload], adapter.manifest.selectorSchema)?.[0];
           const approved = action === 'approve';
+          let matchingRuleIds: string[] = [];
           if (approved) {
             const session = tx
               .select({ status: workSessions.status })
@@ -187,6 +224,20 @@ export function registerApprovalRoutes(app: Hono, ctx: GatewayContext) {
             if (session?.status !== 'active')
               return { error: 'session_inactive', code: 409 } as const;
             if (!rule) return { error: 'invalid_selector', code: 409 } as const;
+            const same = sameResourceRules(tx, {
+              userId,
+              sessionId: row.sessionId,
+              adapterId: row.adapterId,
+              resourceId: rule.selector.resourceId,
+            });
+            if (same.some(({ selector }) => covers(selector, rule.selector))) {
+              tx.update(approvalRequests)
+                .set({ status: 'EXPIRED', decidedAt: now })
+                .where(pending)
+                .run();
+              return { error: 'already_allowed', code: 409 } as const;
+            }
+            matchingRuleIds = same.map(({ id }) => id);
           }
           const status = approved ? 'APPROVED' : 'DENIED';
           const decided = tx
@@ -195,7 +246,12 @@ export function registerApprovalRoutes(app: Hono, ctx: GatewayContext) {
             .where(pending)
             .run();
           if (decided.changes !== 1) return { error: 'approval_closed', code: 409 } as const;
-          if (approved && rule) {
+          if (approved && rule && matchingRuleIds.length) {
+            tx.update(sessionScopeRules)
+              .set({ selector: rule.selector })
+              .where(inArray(sessionScopeRules.id, matchingRuleIds))
+              .run();
+          } else if (approved && rule) {
             tx.insert(sessionScopeRules)
               .values({
                 id: randomUUID(),

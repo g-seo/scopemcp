@@ -296,3 +296,71 @@ it('isolates two conversations through scope setup, expansion, revocation, re-bi
     await mock.close();
   }
 });
+
+it('clears only the affected conversation capabilities on rule revoke, re-bind and session revoke', async () => {
+  const now = Date.now();
+  const refA = 'notion-file-block://alpha-caps-canary';
+  const refB = 'notion-file-block://beta-caps-canary';
+  const workspace = createNotionWorkspace([
+    { id: rootA, type: 'page', title: 'Root A' },
+    { id: childA, type: 'page', title: 'Child A', parent: rootA, body: refA },
+    { id: rootB, type: 'page', title: 'Root B' },
+    { id: childB, type: 'page', title: 'Child B', parent: rootB, body: refB },
+  ]);
+  const mock = await startMockNotionUpstream({ http: false });
+  mock.toolResult = (name, args) =>
+    workspace.toolResult(name, (args ?? {}) as Record<string, unknown>);
+  const app = makeApp({ clock: () => now, notionMcpUrl: mock.mcpUrl, fetch: mock.fetch });
+  try {
+    const admin = await setupAdmin(app.fetch);
+    seedNotion(app, mock, now);
+    const {
+      tokens: { access_token: token },
+    } = await obtainTokens(app.fetch, admin);
+    const bind = (conversation: string, root: string) =>
+      bindConversation(app.fetch, token, admin, conversation, scopeRule(root, true).selector);
+    const fetchPage = async (conversation: string, id: string) => {
+      const { result } = await conversationCall(app.fetch, token, conversation, 'notion_fetch', {
+        id,
+      });
+      expect(result.isError).toBe(false);
+    };
+    await bind(A, rootA);
+    await bind(B, rootB);
+    const sessions = app.db.select().from(schema.workSessions).all();
+    const a = sessions.find(({ externalKey }) => externalKey === A);
+    const b = sessions.find(({ externalKey }) => externalKey === B);
+    if (!a || !b) throw new Error('Expected two bound conversations');
+    const rules = schema.sessionScopeRules;
+    const rule = app.db.select().from(rules).where(eq(rules.sessionId, a.id)).get();
+    if (!rule) throw new Error('Expected a rule for conversation A');
+    const expectCaps = (hasA: boolean) => {
+      expect(app.sessionCaps.has(a.id, refA)).toBe(hasA);
+      expect(app.sessionCaps.has(b.id, refB)).toBe(true);
+    };
+
+    await fetchPage(A, childA);
+    await fetchPage(B, childB);
+    expectCaps(true);
+    const oldCaps = app.sessionCaps.forSession(a.id);
+    const path = `/api/sessions/${a.id}`;
+    expect((await app.fetch(`${path}/rules/${rule.id}/revoke`, human(admin))).status).toBe(200);
+    expectCaps(false);
+    await oldCaps.grant(refA);
+    expectCaps(false);
+
+    await bind(A, rootA);
+    await fetchPage(A, childA);
+    expectCaps(true);
+    await bind(A, rootA);
+    expectCaps(false);
+
+    await fetchPage(A, childA);
+    expectCaps(true);
+    expect((await app.fetch(`${path}/revoke`, human(admin))).status).toBe(200);
+    expectCaps(false);
+  } finally {
+    app.db.$client.close();
+    await mock.close();
+  }
+});

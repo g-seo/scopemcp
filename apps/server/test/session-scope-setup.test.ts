@@ -344,3 +344,59 @@ it('browses direct children through the authenticated bind API and rejects used 
   expect((await post('/api/bind/browse', admin, body)).status).toBe(410);
   expect(mock.counts.toolCalls).toBe(1);
 });
+
+it('cleans up expired tickets on issuance and retains unexpired used tickets', async () => {
+  const unused = await setup(A);
+  const used = await setup(A);
+  expect((await save(admin, used, [rule(P1, true)])).status).toBe(200);
+  now += BIND_TICKET_TTL_MS;
+  const fresh = await setup(A);
+  expect((await save(admin, fresh, [rule(P1, true)])).status).toBe(200);
+  await setup(B);
+  const hashes = snapshot().tickets.map(({ ticketHash }) => ticketHash);
+  expect(hashes).not.toContain(sha256Hex(unused));
+  expect(hashes).not.toContain(sha256Hex(used));
+  expect(hashes).toContain(sha256Hex(fresh));
+  const response = await view(admin, fresh);
+  expect(response.status).toBe(410);
+  expect(await response.json()).toEqual({ error: 'ticket_used' });
+});
+
+it('limits issuance per conversation across both setup entry points, including used tickets', async () => {
+  const used = await setup(A);
+  expect((await save(admin, used, [rule(P1, true)])).status).toBe(200);
+  const session = snapshot().sessions[0];
+  if (!session) throw new Error('Missing bound conversation');
+  expect((await post(`/api/sessions/${session.id}/revoke`, admin, {})).status).toBe(200);
+  const tickets = new Set([used]);
+  for (let i = 1; i < 10; i++) tickets.add(await setup(A));
+  expect(tickets.size).toBe(10);
+  const before = snapshot().tickets;
+  for (const tool of ['scope_setup', 'notion_fetch']) {
+    const denied = await callTool(tool, meta(A), { id: P1 });
+    expect(denied.isError).toBe(true);
+    expect(denied.structuredContent).toEqual({ error: 'RATE_LIMITED' });
+  }
+  expect(snapshot().tickets).toEqual(before);
+  const audit = app.db.select().from(schema.auditLogs).all().slice(-2);
+  expect(
+    audit.map(({ decision, reasonCode, targetId }) => ({ decision, reasonCode, targetId })),
+  ).toEqual(Array(2).fill({ decision: 'DENY', reasonCode: 'RATE_LIMITED', targetId: null }));
+  expect(JSON.stringify(audit)).not.toContain(A);
+  await setup(B);
+  now += BIND_TICKET_TTL_MS;
+  await setup(A);
+});
+
+it('limits active unused tickets per user and frees a slot when one is consumed', async () => {
+  const first = await setup('v1.limit-0');
+  for (let i = 1; i < 50; i++) await setup(`v1.limit-${Math.floor(i / 10)}`);
+  const before = snapshot().tickets;
+  expect(before).toHaveLength(50);
+  const denied = await callTool('scope_setup', meta('v1.limit-5'));
+  expect(denied.isError).toBe(true);
+  expect(denied.structuredContent).toEqual({ error: 'RATE_LIMITED' });
+  expect(snapshot().tickets).toEqual(before);
+  expect((await save(admin, first, [rule(P1, true)])).status).toBe(200);
+  await setup('v1.limit-5');
+});

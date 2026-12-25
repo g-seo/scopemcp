@@ -79,7 +79,9 @@ export function registerSessionRoutes(app: Hono, ctx: GatewayContext) {
       },
       { behavior: 'immediate' },
     );
-    return revoked ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404);
+    if (!revoked) return c.json({ error: 'not_found' }, 404);
+    ctx.sessionCaps.clear(sessionId);
+    return c.json({ ok: true });
   });
 
   api.post('/api/sessions/:id/revoke', rejectBearer, requireCsrf, (c) => {
@@ -124,7 +126,9 @@ export function registerSessionRoutes(app: Hono, ctx: GatewayContext) {
       },
       { behavior: 'immediate' },
     );
-    return revoked ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404);
+    if (!revoked) return c.json({ error: 'not_found' }, 404);
+    ctx.sessionCaps.clear(sessionId);
+    return c.json({ ok: true });
   });
 
   api.get('/api/audit', rejectBearer, requireSession, (c) => {
