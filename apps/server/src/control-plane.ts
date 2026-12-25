@@ -64,6 +64,14 @@ export function checkCsrf(provided: unknown, session: HumanSession): boolean {
   return typeof provided === 'string' && safeEqual(provided, session.csrfSecret);
 }
 
+export const rejectBearer: MiddlewareHandler = async (c, next) => {
+  c.header('Cache-Control', 'no-store');
+  if (c.req.header('Authorization') !== undefined) {
+    return c.json({ error: 'forbidden' }, 403);
+  }
+  await next();
+};
+
 export function requireHumanSession(
   ctx: GatewayContext,
   { csrf }: { csrf: boolean },

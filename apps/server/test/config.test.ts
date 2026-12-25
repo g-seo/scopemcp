@@ -56,3 +56,19 @@ describe('notionMcpUrl', () => {
     expect(() => loadConfig({ NOTION_MCP_URL })).toThrow(/NOTION_MCP_URL/),
   );
 });
+
+describe('approvalTtlMs', () => {
+  it('defaults to 15 minutes and accepts an override in seconds', () => {
+    expect(loadConfig({}).approvalTtlMs).toBe(900_000);
+    expect(loadConfig({ APPROVAL_TTL_SECONDS: '120' }).approvalTtlMs).toBe(120_000);
+  });
+
+  it.each(['abc', '59', '86401', '1.5'])(
+    'rejects APPROVAL_TTL_SECONDS=%s',
+    (APPROVAL_TTL_SECONDS) => {
+      expect(() => loadConfig({ APPROVAL_TTL_SECONDS })).toThrow(
+        'APPROVAL_TTL_SECONDS must be an integer from 60 to 86400',
+      );
+    },
+  );
+});

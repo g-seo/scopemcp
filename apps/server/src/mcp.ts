@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isPlainObject, runAdapterTool, SessionResolver, writeAuditLog } from '@scopemcp/core';
 import type { Hono } from 'hono';
 import type { GatewayContext } from './app.js';
+import { createExpansionRequest } from './approvals.js';
 import { issueBindTicket } from './bind.js';
 import { adapterStatuses } from './control-plane.js';
 import { authenticateBearer } from './oauth.js';
@@ -20,6 +21,31 @@ const SCOPE_SETUP_TOOL = {
   description:
     'Get a one-time link where the user chooses which documents this conversation may read.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+};
+
+const SCOPE_REQUEST_EXPANSION_TOOL = {
+  name: 'scope_request_expansion',
+  description:
+    'Ask the user to approve one more document for this conversation. Access is granted only after the user approves it in the ScopeMCP web UI.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      adapterId: { type: 'string', enum: ['notion'] },
+      selector: {
+        type: 'object',
+        properties: {
+          resourceId: { type: 'string', format: 'uuid' },
+          resourceType: { enum: ['page', 'database', 'folder'] },
+          includeDescendants: { type: 'boolean' },
+        },
+        required: ['resourceId', 'resourceType', 'includeDescendants'],
+        additionalProperties: false,
+      },
+      reason: { type: 'string', minLength: 1, maxLength: 500 },
+    },
+    required: ['adapterId', 'selector', 'reason'],
+    additionalProperties: false,
+  },
 };
 
 function asObject(value: unknown): Record<string, unknown> | undefined {
@@ -112,7 +138,11 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           .flatMap(({ id }) => ctx.adapters.get(id)?.manifest.exposedTools ?? [])
           .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
         return respond({
-          tools: [SCOPE_STATUS_TOOL, ...(active.length ? [SCOPE_SETUP_TOOL] : []), ...exposed],
+          tools: [
+            SCOPE_STATUS_TOOL,
+            ...(active.length ? [SCOPE_SETUP_TOOL, SCOPE_REQUEST_EXPANSION_TOOL] : []),
+            ...exposed,
+          ],
         });
       }
       case 'tools/call': {
@@ -122,7 +152,10 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           .map((id) => ctx.adapters.get(id))
           .find((entry) => entry?.manifest.exposedTools.some((tool) => tool.name === name));
         const spec = adapter?.manifest.exposedTools.find((tool) => tool.name === name);
-        const gatewayTool = name === SCOPE_STATUS_TOOL.name || name === SCOPE_SETUP_TOOL.name;
+        const gatewayTool =
+          name === SCOPE_STATUS_TOOL.name ||
+          name === SCOPE_SETUP_TOOL.name ||
+          name === SCOPE_REQUEST_EXPANSION_TOOL.name;
         const started = performance.now();
         const ts = ctx.now();
         const audit = (decision: 'ALLOW' | 'DENY', reasonCode: string, sessionId: string | null) =>
@@ -171,23 +204,59 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           });
         }
 
-        if (adapter && spec) {
-          const rules =
-            session?.rules.filter((rule) => rule.adapterId === adapter.manifest.id) ?? [];
-          if (session?.status !== 'active' || !rules.length) {
-            const ticket = issueBindTicket(ctx, token.userId, binding);
-            audit('DENY', 'SCOPE_NOT_CONFIGURED', session?.id ?? null);
+        const notConfigured = () => {
+          const ticket = issueBindTicket(ctx, token.userId, binding);
+          audit('DENY', 'SCOPE_NOT_CONFIGURED', session?.id ?? null);
+          return respond({
+            content: [
+              {
+                type: 'text',
+                text: `SCOPE_NOT_CONFIGURED: this conversation has no document scope yet. Ask the user to open ${ticket.setupUrl} to choose one.`,
+              },
+            ],
+            structuredContent: { error: 'SCOPE_NOT_CONFIGURED', ...ticket },
+            isError: true,
+          });
+        };
+
+        if (name === SCOPE_REQUEST_EXPANSION_TOOL.name) {
+          if (session?.status !== 'active') return notConfigured();
+          const request = createExpansionRequest(ctx, {
+            userId: token.userId,
+            sessionId: session.id,
+            args: params?.arguments,
+          });
+          if (request.error === 'SCOPE_NOT_CONFIGURED') return notConfigured();
+          if (request.error === 'INVALID_REQUEST') {
+            audit('DENY', 'INVALID_ARGS', session.id);
             return respond({
               content: [
                 {
                   type: 'text',
-                  text: `SCOPE_NOT_CONFIGURED: this conversation has no document scope yet. Ask the user to open ${ticket.setupUrl} to choose one.`,
+                  text: 'INVALID_REQUEST: give adapterId, a valid selector and a reason.',
                 },
               ],
-              structuredContent: { error: 'SCOPE_NOT_CONFIGURED', ...ticket },
+              structuredContent: { error: 'INVALID_REQUEST' },
               isError: true,
             });
           }
+          const { requestId, approvalUrl } = request;
+          return respond({
+            content: [
+              {
+                type: 'text',
+                text: `PENDING_USER_APPROVAL: ask the user to open ${approvalUrl} to approve or deny request ${requestId}. Access is not granted until then.`,
+              },
+            ],
+            structuredContent: { status: 'PENDING_USER_APPROVAL', requestId, approvalUrl },
+            isError: false,
+          });
+        }
+
+        if (adapter && spec) {
+          const rules =
+            session?.rules.filter((rule) => rule.adapterId === adapter.manifest.id) ?? [];
+          if (session?.status !== 'active' || !rules.length) return notConfigured();
           return respond(
             await runAdapterTool({
               db: ctx.db,
