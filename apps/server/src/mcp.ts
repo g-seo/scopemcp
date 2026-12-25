@@ -1,11 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { isPlainObject, runAdapterTool, SessionResolver, writeAuditLog } from '@scopemcp/core';
-import type { Hono } from 'hono';
+import {
+  hasHostSessionMeta,
+  isPlainObject,
+  isProfileSlug,
+  runAdapterTool,
+  SessionResolver,
+  signedClientKey,
+  splitSessionTokenArg,
+  withSessionTokenArg,
+  writeAuditLog,
+} from '@scopemcp/core';
+import type { Context, Hono } from 'hono';
 import type { GatewayContext } from './app.js';
 import { createExpansionRequest } from './approvals.js';
 import { issueBindTicket } from './bind.js';
 import { adapterStatuses } from './control-plane.js';
-import { authenticateBearer } from './oauth.js';
+import { authenticateBearer, profileMetadataUrl, profileResource } from './oauth.js';
+import { sha256Hex } from './security.js';
 
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const SERVER_INFO = { name: 'scopemcp', version: '0.0.0' };
@@ -63,10 +74,80 @@ function rpcError(code: number, message: string, id: string | number | null = nu
 
 export function registerMcp(app: Hono, ctx: GatewayContext) {
   const sessions = new SessionResolver(ctx.db);
-  app.on(['GET', 'POST', 'DELETE'], '/mcp', async (c) => {
-    const token = authenticateBearer(c, ctx);
+  const transportSessions = new Map<string, string>();
+  const manageUrl = `${ctx.publicBaseUrl}/ui/sessions`;
+  const resolutionMessages = {
+    AMBIGUOUS_SESSION_META:
+      'this request sent both _meta["com.anthropic/session"] and _meta["openai/session"], so ScopeMCP will not pick a conversation scope.',
+    SESSION_REQUIRED: `send _meta["com.anthropic/session"], _meta["openai/session"], or a session_token. Create a signed session or a Profile URL (/mcp/p/<slug>) at ${manageUrl}.`,
+    PROFILE_NOT_FOUND: 'this Profile URL has no matching profile.',
+    INVALID_SESSION_TOKEN: 'the signed session code is invalid.',
+    SESSION_HOPPING_DETECTED: 'this request tried to use a different session binding.',
+  };
+
+  function resolveCall(
+    { userId, clientId }: NonNullable<ReturnType<typeof authenticateBearer>>,
+    profileSlug: string | null,
+    params: unknown,
+    { present, token: sessionToken }: ReturnType<typeof splitSessionTokenArg>,
+    transportId: string | undefined,
+  ) {
+    const hopping = (sessionId: string | null) =>
+      ({ error: 'SESSION_HOPPING_DETECTED', sessionId }) as const;
+    if (profileSlug !== null) {
+      if (present) return hopping(null);
+      const session = sessions.lookup(userId, {
+        bindingKind: 'profile_url',
+        externalKey: profileSlug,
+      });
+      if (!session) return { error: 'PROFILE_NOT_FOUND', sessionId: null } as const;
+      return { session, binding: null };
+    }
+
+    if (!present) {
+      const binding = sessions.resolve(params);
+      if (!binding) return { error: 'SESSION_REQUIRED', sessionId: null } as const;
+      if ('error' in binding) return { error: binding.error, sessionId: null };
+      return { session: sessions.lookup(userId, binding), binding };
+    }
+
+    if (hasHostSessionMeta(params)) return hopping(null);
+    const sessionId = ctx.upstream.sessionTokens.verify(userId, sessionToken);
+    const session = sessionId ? sessions.lookupById(userId, sessionId) : null;
+    if (!sessionId || session?.bindingKind !== 'signed_token') {
+      return { error: 'INVALID_SESSION_TOKEN', sessionId: null } as const;
+    }
+
+    const transportKey = transportId ? `${userId}\0${clientId}\0${sha256Hex(transportId)}` : null;
+    const previous = transportKey ? transportSessions.get(transportKey) : undefined;
+    if (previous !== undefined && previous !== sessionId) return hopping(sessionId);
+    if (session.externalKey !== signedClientKey(sessionId, clientId)) {
+      if (session.externalKey !== sessionId) return hopping(sessionId);
+      if (
+        session.status === 'active' &&
+        !sessions.claimSignedClient(userId, sessionId, clientId, ctx.now())
+      ) {
+        return hopping(sessionId);
+      }
+    }
+    if (session.status === 'active' && transportKey && previous === undefined) {
+      transportSessions.set(transportKey, sessionId);
+      if (transportSessions.size > 10_000) {
+        const oldest = transportSessions.keys().next().value;
+        if (oldest !== undefined) transportSessions.delete(oldest);
+      }
+    }
+    return { session, binding: null };
+  }
+
+  async function handleMcp(c: Context, profileSlug: string | null) {
+    const resource = profileSlug === null ? ctx.mcpResource : profileResource(ctx, profileSlug);
+    const token = authenticateBearer(c, ctx, resource);
     if (!token) {
-      const metadata = `${ctx.publicBaseUrl}/.well-known/oauth-protected-resource/mcp`;
+      const metadata =
+        profileSlug === null
+          ? `${ctx.publicBaseUrl}/.well-known/oauth-protected-resource/mcp`
+          : profileMetadataUrl(ctx, profileSlug);
       const error = c.req.header('Authorization') !== undefined ? ', error="invalid_token"' : '';
       c.header('WWW-Authenticate', `Bearer resource_metadata="${metadata}"${error}`);
       return c.json({ error: 'invalid_token' }, 401);
@@ -133,12 +214,19 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
               openWorldHint: false,
             },
           }));
+        const tools = [
+          SCOPE_STATUS_TOOL,
+          ...(active.length ? [SCOPE_SETUP_TOOL, SCOPE_REQUEST_EXPANSION_TOOL] : []),
+          ...exposed,
+        ];
         return respond({
-          tools: [
-            SCOPE_STATUS_TOOL,
-            ...(active.length ? [SCOPE_SETUP_TOOL, SCOPE_REQUEST_EXPANSION_TOOL] : []),
-            ...exposed,
-          ],
+          tools:
+            profileSlug === null
+              ? tools.map((tool) => ({
+                  ...tool,
+                  inputSchema: withSessionTokenArg(tool.inputSchema),
+                }))
+              : tools,
         });
       }
       case 'tools/call': {
@@ -166,39 +254,34 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
             reasonCode,
             latencyMs: Math.round(performance.now() - started),
           });
-        const resolved = sessions.resolve(request.params);
-        const binding = resolved && !('error' in resolved) ? resolved : null;
-        const session = binding ? sessions.lookup(token.userId, binding) : null;
-        if (!gatewayTool && !spec) {
-          audit('DENY', 'UNKNOWN_TOOL', session?.id ?? null);
+        const tokenArg = splitSessionTokenArg(params?.arguments);
+        const { args } = tokenArg;
+        const resolved = resolveCall(
+          token,
+          profileSlug,
+          request.params,
+          tokenArg,
+          c.req.header('Mcp-Session-Id'),
+        );
+        const fallbackRequested = profileSlug !== null || tokenArg.present;
+        if (!gatewayTool && !spec && (!fallbackRequested || !resolved.error)) {
+          audit(
+            'DENY',
+            'UNKNOWN_TOOL',
+            resolved.error ? resolved.sessionId : (resolved.session?.id ?? null),
+          );
           return c.json(rpcError(-32602, 'Unknown tool', id));
         }
-        if (resolved && 'error' in resolved) {
-          audit('DENY', resolved.error, null);
+        if (resolved.error) {
+          const { error, sessionId } = resolved;
+          audit('DENY', error, sessionId);
           return respond({
-            content: [
-              {
-                type: 'text',
-                text: 'AMBIGUOUS_SESSION_META: this request sent both _meta["com.anthropic/session"] and _meta["openai/session"], so ScopeMCP will not pick a conversation scope.',
-              },
-            ],
-            structuredContent: { error: resolved.error },
+            content: [{ type: 'text', text: `${error}: ${resolutionMessages[error]}` }],
+            structuredContent: { error, ...(error === 'SESSION_REQUIRED' ? { manageUrl } : {}) },
             isError: true,
           });
         }
-        if (!binding) {
-          audit('DENY', 'SESSION_REQUIRED', null);
-          return respond({
-            content: [
-              {
-                type: 'text',
-                text: 'SESSION_REQUIRED: this client did not send _meta["com.anthropic/session"] or _meta["openai/session"], so ScopeMCP cannot pick a scope for this conversation.',
-              },
-            ],
-            structuredContent: { error: 'SESSION_REQUIRED' },
-            isError: true,
-          });
-        }
+        const { binding, session } = resolved;
         const rateLimited = () => {
           audit('DENY', 'RATE_LIMITED', session?.id ?? null);
           return respond({
@@ -212,23 +295,20 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
             isError: true,
           });
         };
-        if (name === SCOPE_SETUP_TOOL.name) {
-          const ticket = issueBindTicket(ctx, token.userId, binding);
-          if (ticket.error) return rateLimited();
-          audit('ALLOW', 'BIND_TICKET_ISSUED', session?.id ?? null);
-          return respond({
-            content: [
-              {
-                type: 'text',
-                text: `Ask the user to open this link within 15 minutes to choose what this conversation may read: ${ticket.setupUrl}`,
-              },
-            ],
-            structuredContent: ticket,
-            isError: false,
-          });
-        }
-
         const notConfigured = () => {
+          if (!binding) {
+            audit('DENY', 'SCOPE_NOT_CONFIGURED', session?.id ?? null);
+            return respond({
+              content: [
+                {
+                  type: 'text',
+                  text: `SCOPE_NOT_CONFIGURED: choose a document scope at ${manageUrl}.`,
+                },
+              ],
+              structuredContent: { error: 'SCOPE_NOT_CONFIGURED', manageUrl },
+              isError: true,
+            });
+          }
           const ticket = issueBindTicket(ctx, token.userId, binding);
           if (ticket.error) return rateLimited();
           audit('DENY', 'SCOPE_NOT_CONFIGURED', session?.id ?? null);
@@ -244,12 +324,42 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           });
         };
 
+        if (session?.bindingKind === 'signed_token' && session.status !== 'active') {
+          return notConfigured();
+        }
+        if (name === SCOPE_SETUP_TOOL.name) {
+          if (!binding) {
+            if (session?.status !== 'active') return notConfigured();
+            audit('ALLOW', 'SCOPE_MANAGED_IN_UI', session.id);
+            return respond({
+              content: [
+                { type: 'text', text: `Manage this session's document scope at ${manageUrl}.` },
+              ],
+              structuredContent: { manageUrl },
+              isError: false,
+            });
+          }
+          const ticket = issueBindTicket(ctx, token.userId, binding);
+          if (ticket.error) return rateLimited();
+          audit('ALLOW', 'BIND_TICKET_ISSUED', session?.id ?? null);
+          return respond({
+            content: [
+              {
+                type: 'text',
+                text: `Ask the user to open this link within 15 minutes to choose what this conversation may read: ${ticket.setupUrl}`,
+              },
+            ],
+            structuredContent: ticket,
+            isError: false,
+          });
+        }
+
         if (name === SCOPE_REQUEST_EXPANSION_TOOL.name) {
           if (session?.status !== 'active') return notConfigured();
           const request = createExpansionRequest(ctx, {
             userId: token.userId,
             sessionId: session.id,
-            args: params?.arguments,
+            args,
           });
           if (request.error === 'SCOPE_NOT_CONFIGURED') return notConfigured();
           if (request.error === 'INVALID_REQUEST') {
@@ -301,7 +411,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
               now: ctx.now,
               adapter,
               toolName: spec.name,
-              args: isPlainObject(params?.arguments) ? params.arguments : {},
+              args: isPlainObject(args) ? args : {},
               userId: token.userId,
               sessionId: session.id,
               rules,
@@ -312,12 +422,12 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         }
         audit('ALLOW', 'OK', session?.id ?? null);
         const status = {
-          gateway: { status: 'ok', version: SERVER_INFO.version, mcpUrl: ctx.mcpResource },
+          gateway: { status: 'ok', version: SERVER_INFO.version, mcpUrl: resource },
           auth: { authenticated: true, clientId: token.clientId, scope: token.scope },
           adapters: adapterStatuses(ctx, token.userId),
           session: session
             ? {
-                binding: binding.bindingKind,
+                binding: session.bindingKind,
                 status: session.status,
                 label: session.label,
                 rules: session.rules.map(
@@ -330,7 +440,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
                   }),
                 ),
               }
-            : { binding: binding.bindingKind, status: 'unbound' },
+            : { binding: binding?.bindingKind, status: 'unbound' },
         };
         return respond({
           content: [{ type: 'text', text: JSON.stringify(status) }],
@@ -341,5 +451,12 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
       default:
         return c.json(rpcError(-32601, 'Method not found', id));
     }
+  }
+
+  app.on(['GET', 'POST', 'DELETE'], '/mcp', (c) => handleMcp(c, null));
+  app.on(['GET', 'POST', 'DELETE'], '/mcp/p/:slug', (c) => {
+    const slug = c.req.param('slug');
+    if (!isProfileSlug(slug)) return c.json({ error: 'not_found' }, 404);
+    return handleMcp(c, slug);
   });
 }

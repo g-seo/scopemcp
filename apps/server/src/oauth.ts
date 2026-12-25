@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { type Database, schema } from '@scopemcp/core';
+import { type Database, isProfileSlug, schema } from '@scopemcp/core';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import type { Context, Hono } from 'hono';
 import { html } from 'hono/html';
@@ -33,9 +33,22 @@ export function isAllowedRedirectUri(uri: string): boolean {
   return PUBLIC_HOSTS.includes(hostname) && url.protocol === 'https:';
 }
 
+export function profileResource(ctx: GatewayContext, slug: string): string {
+  return `${ctx.mcpResource}/p/${slug}`;
+}
+
+export function profileMetadataUrl(ctx: GatewayContext, slug: string): string {
+  return `${ctx.publicBaseUrl}/.well-known/oauth-protected-resource/mcp/p/${slug}`;
+}
+
 export function resolveResource(value: string | null, ctx: GatewayContext): string | null {
-  if (!value || value.replace(/\/$/, '') === ctx.mcpResource) return ctx.mcpResource;
-  return null;
+  if (!value) return ctx.mcpResource;
+  const resource = value.replace(/\/$/, '');
+  if (resource === ctx.mcpResource) return resource;
+  const prefix = profileResource(ctx, '');
+  return resource.startsWith(prefix) && isProfileSlug(resource.slice(prefix.length))
+    ? resource
+    : null;
 }
 
 function isSupportedList(value: unknown, supported: string[]): value is string[] {
@@ -226,7 +239,11 @@ function authenticateClient(
   return { client };
 }
 
-export function authenticateBearer(c: Context, ctx: GatewayContext): Token | null {
+export function authenticateBearer(
+  c: Context,
+  ctx: GatewayContext,
+  resource = ctx.mcpResource,
+): Token | null {
   const token = /^Bearer +([^\s,]+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
   if (!token) return null;
   return (
@@ -237,7 +254,7 @@ export function authenticateBearer(c: Context, ctx: GatewayContext): Token | nul
         and(
           eq(oauthTokens.tokenHash, sha256Hex(token)),
           eq(oauthTokens.tokenType, 'access'),
-          eq(oauthTokens.resource, ctx.mcpResource),
+          eq(oauthTokens.resource, resource),
           gt(oauthTokens.expiresAt, ctx.now()),
           isNull(oauthTokens.revokedAt),
         ),
@@ -248,16 +265,21 @@ export function authenticateBearer(c: Context, ctx: GatewayContext): Token | nul
 
 export function registerOAuth(app: Hono, ctx: GatewayContext) {
   const { publicBaseUrl, mcpResource } = ctx;
-  const protectedResource = (c: Context) =>
+  const protectedResource = (c: Context, resource: string) =>
     c.json({
-      resource: mcpResource,
+      resource,
       authorization_servers: [publicBaseUrl],
       bearer_methods_supported: ['header'],
       scopes_supported: [SCOPE],
       resource_name: 'ScopeMCP',
     });
-  app.get('/.well-known/oauth-protected-resource', protectedResource);
-  app.get('/.well-known/oauth-protected-resource/mcp', protectedResource);
+  app.get('/.well-known/oauth-protected-resource', (c) => protectedResource(c, mcpResource));
+  app.get('/.well-known/oauth-protected-resource/mcp', (c) => protectedResource(c, mcpResource));
+  app.get('/.well-known/oauth-protected-resource/mcp/p/:slug', (c) => {
+    const slug = c.req.param('slug');
+    if (!isProfileSlug(slug)) return c.json({ error: 'not_found' }, 404);
+    return protectedResource(c, profileResource(ctx, slug));
+  });
   app.get('/.well-known/oauth-authorization-server', (c) =>
     c.json({
       issuer: publicBaseUrl,
@@ -420,7 +442,8 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
 
     const grant = params.get('grant_type');
     const now = ctx.now();
-    const resource = resolveResource(params.get('resource'), ctx);
+    const requested = params.get('resource');
+    const resource = requested === null ? undefined : resolveResource(requested, ctx);
     const result = ctx.db.transaction(
       (tx) => {
         if (grant === 'authorization_code') {
@@ -440,7 +463,8 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
             .where(eq(oauthAuthorizationCodes.codeHash, codeHash))
             .run();
           if (!matchesCode(code, client.clientId, params, now)) return { error: 'invalid_grant' };
-          if (resource !== code.resource) return { error: 'invalid_target' };
+          if (resource !== undefined && resource !== code.resource)
+            return { error: 'invalid_target' };
           return issueTokens(tx, code, now);
         }
 
@@ -457,7 +481,8 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
             return { error: 'invalid_grant' };
           }
           if (token.expiresAt <= now) return { error: 'invalid_grant' };
-          if (resource !== token.resource) return { error: 'invalid_target' };
+          if (resource !== undefined && resource !== token.resource)
+            return { error: 'invalid_target' };
           tx.update(oauthTokens)
             .set({ revokedAt: now })
             .where(eq(oauthTokens.tokenHash, tokenHash))

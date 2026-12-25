@@ -7,11 +7,16 @@ import { sha256Hex } from '../src/security.js';
 import {
   BASE,
   expectNotionToolAnnotations,
+  form,
   json,
   makeApp,
   mcp,
+  mcpAt,
   obtainTokens,
+  setupAdmin,
   TOOLS_LIST,
+  type Tokens,
+  tokensFor,
 } from './helpers.js';
 
 describe('OAuth discovery and MCP authentication', () => {
@@ -53,6 +58,71 @@ describe('OAuth discovery and MCP authentication', () => {
       code_challenge_methods_supported: ['S256'],
       authorization_response_iss_parameter_supported: true,
     });
+  });
+
+  it('discovers profile resources by syntax and enforces the endpoint resource on OAuth tokens', async () => {
+    const admin = await setupAdmin(app.fetch);
+    const exam = '/mcp/p/exam-prep';
+    const metadata = '/.well-known/oauth-protected-resource';
+    for (const path of [exam, '/mcp/p/missing-slug']) {
+      const response = await app.fetch(metadata + path);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        resource: BASE + path,
+        authorization_servers: [BASE],
+      });
+    }
+    expect((await app.fetch(`${metadata}/mcp/p/Bad_Slug`)).status).toBe(404);
+
+    const { client, tokens: examTokens } = await tokensFor(app.fetch, admin, BASE + exam);
+    const { tokens: interview } = await tokensFor(app.fetch, admin, `${BASE}/mcp/p/interview-prep`);
+    const { tokens: base } = await tokensFor(app.fetch, admin, `${BASE}/mcp`);
+    const { tokens: noResource } = await tokensFor(app.fetch, admin, null);
+    for (const [path, accessToken] of [
+      [exam, undefined],
+      [exam, base.access_token],
+      [exam, noResource.access_token],
+      [exam, interview.access_token],
+      ['/mcp', examTokens.access_token],
+    ] as const) {
+      const response = accessToken
+        ? await mcpAt(app.fetch, path, accessToken, TOOLS_LIST)
+        : await app.fetch(path, json(TOOLS_LIST));
+      expect(response.status).toBe(401);
+      expect(response.headers.get('WWW-Authenticate')).toBe(
+        `Bearer resource_metadata="${BASE}${metadata}${path}"${accessToken ? ', error="invalid_token"' : ''}`,
+      );
+    }
+    expect((await mcp(app.fetch, noResource.access_token, TOOLS_LIST)).status).toBe(200);
+
+    const preflight = await app.fetch(exam, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://chatgpt.com',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'authorization,mcp-session-id',
+      },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('Access-Control-Allow-Headers')?.toLowerCase()).toContain(
+      'mcp-session-id',
+    );
+
+    const grant = new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: client.clientId,
+      refresh_token: examTokens.refresh_token,
+    });
+    const mismatch = new URLSearchParams(grant);
+    mismatch.set('resource', `${BASE}/mcp`);
+    const rejected = await app.fetch('/token', form(mismatch));
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toEqual({ error: 'invalid_target' });
+    const refreshed = await app.fetch('/token', form(grant));
+    expect(refreshed.status).toBe(200);
+    const { access_token } = (await refreshed.json()) as Tokens;
+    expect((await mcpAt(app.fetch, exam, access_token, TOOLS_LIST)).status).toBe(200);
+    expect((await mcp(app.fetch, access_token, TOOLS_LIST)).status).toBe(401);
   });
 
   it('advertises explicit tool annotations with Notion connected', async () => {

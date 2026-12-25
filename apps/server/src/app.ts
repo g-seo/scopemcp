@@ -8,6 +8,7 @@ import { registerBindRoutes } from './bind.js';
 import { registerControlPlane } from './control-plane.js';
 import { registerMcp } from './mcp.js';
 import { registerOAuth } from './oauth.js';
+import { registerFallbackSessionRoutes } from './session-fallbacks.js';
 import { registerSessionRoutes } from './sessions.js';
 import { registerUpstreamRoutes, type UpstreamServices } from './upstream.js';
 
@@ -104,13 +105,14 @@ export function createApp({
     exposeHeaders: ['Mcp-Session-Id', 'WWW-Authenticate'],
     maxAge: 600,
   });
-  for (const path of ['/mcp', '/token', '/register', '/.well-known/*']) {
+  for (const path of ['/mcp', '/mcp/p/*', '/token', '/register', '/.well-known/*']) {
     app.use(path, protocolCors);
   }
   registerControlPlane(app, ctx);
   registerUpstreamRoutes(app, ctx);
   registerBindRoutes(app, ctx);
   registerApprovalRoutes(app, ctx);
+  registerFallbackSessionRoutes(app, ctx);
   registerSessionRoutes(app, ctx);
   registerOAuth(app, ctx);
   registerMcp(app, ctx);

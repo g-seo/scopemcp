@@ -5,7 +5,16 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
 import { BIND_TICKET_TTL_MS } from '../src/bind.js';
 import { hashPassword, sha256Hex } from '../src/security.js';
-import { BASE, json, makeApp, mcp, obtainTokens, sessionCookie, setupAdmin } from './helpers.js';
+import {
+  BASE,
+  json,
+  makeApp,
+  mcp,
+  obtainTokens,
+  sessionCookie,
+  setupAdmin,
+  TOOLS_LIST,
+} from './helpers.js';
 
 const { auditLogs, bindTickets, sessionScopeRules, users, workSessions } = schema;
 const P1 = '11111111-1111-1111-1111-111111111111';
@@ -445,4 +454,25 @@ it('limits active unused tickets per user and frees a slot when one is consumed'
   expect(snapshot().tickets).toEqual(before);
   expect((await save(admin, first, [rule(P1, true)])).status).toBe(200);
   await setup('v1.limit-5');
+});
+
+it('advertises optional signed session codes and guides clients without a session to the Control Plane', async () => {
+  const response = await mcp(app.fetch, accessToken, TOOLS_LIST);
+  expect(response.status).toBe(200);
+  const { result } = (await response.json()) as {
+    result: { tools: { inputSchema: { properties: object; required?: string[] } }[] };
+  };
+  expect(result.tools).toHaveLength(6);
+  for (const { inputSchema } of result.tools) {
+    expect(inputSchema.properties).toHaveProperty('session_token.type', 'string');
+    expect(inputSchema.required ?? []).not.toContain('session_token');
+  }
+  const missing = await callTool('notion_fetch', undefined, { id: P1 });
+  expect(missing).toMatchObject({
+    isError: true,
+    structuredContent: { error: 'SESSION_REQUIRED', manageUrl: `${BASE}/ui/sessions` },
+  });
+  expect(missing.content[0].text).toContain('session_token');
+  expect(missing.content[0].text).toContain('/mcp/p/');
+  expect(await app.db.$count(bindTickets)).toBe(0);
 });
