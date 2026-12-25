@@ -6,6 +6,27 @@ import { isPlainObject } from './selector.js';
 
 export const ANTHROPIC_SESSION_META_KEY = 'com.anthropic/session';
 export const OPENAI_SESSION_META_KEY = 'openai/session';
+export const PROFILE_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+export type WorkSessionBindingKind = (typeof workSessions.$inferSelect)['bindingKind'];
+
+export function isProfileSlug(value: unknown): value is string {
+  return typeof value === 'string' && PROFILE_SLUG.test(value);
+}
+
+export function signedClientKey(sessionId: string, clientId: string): string {
+  return `${sessionId}:${clientId}`;
+}
+
+export function hasHostSessionMeta(params: unknown): boolean {
+  if (!isPlainObject(params) || !Object.hasOwn(params, '_meta')) return false;
+  const meta = params._meta;
+  return (
+    isPlainObject(meta) &&
+    (Object.hasOwn(meta, ANTHROPIC_SESSION_META_KEY) ||
+      Object.hasOwn(meta, OPENAI_SESSION_META_KEY))
+  );
+}
+
 export type SessionBinding = {
   bindingKind: 'anthropic_session' | 'openai_session';
   externalKey: string;
@@ -39,17 +60,9 @@ export class SessionResolver {
     return resolveSessionBinding(params);
   }
 
-  lookup(
-    userId: string,
-    binding: SessionBinding,
-  ): {
-    id: string;
-    status: string;
-    label: string;
-    rules: ScopeRule[];
-  } | null {
+  lookup(userId: string, binding: { bindingKind: WorkSessionBindingKind; externalKey: string }) {
     const session = this.db
-      .select({ id: workSessions.id, status: workSessions.status, label: workSessions.label })
+      .select()
       .from(workSessions)
       .where(
         and(
@@ -59,10 +72,45 @@ export class SessionResolver {
         ),
       )
       .get();
-    if (!session) return null;
+    return session ? this.withRules(session) : null;
+  }
 
-    const rules =
-      session.status === 'active'
+  lookupById(userId: string, id: string) {
+    const session = this.db
+      .select()
+      .from(workSessions)
+      .where(and(eq(workSessions.userId, userId), eq(workSessions.id, id)))
+      .get();
+    return session ? this.withRules(session) : null;
+  }
+
+  claimSignedClient(userId: string, sessionId: string, clientId: string, now: number): boolean {
+    const result = this.db
+      .update(workSessions)
+      .set({ externalKey: signedClientKey(sessionId, clientId), updatedAt: now })
+      .where(
+        and(
+          eq(workSessions.id, sessionId),
+          eq(workSessions.userId, userId),
+          eq(workSessions.bindingKind, 'signed_token'),
+          eq(workSessions.externalKey, sessionId),
+          eq(workSessions.status, 'active'),
+        ),
+      )
+      .run();
+    return result.changes === 1;
+  }
+
+  private withRules({
+    id,
+    userId,
+    status,
+    label,
+    bindingKind,
+    externalKey,
+  }: typeof workSessions.$inferSelect) {
+    const rules: ScopeRule[] =
+      status === 'active'
         ? this.db
             .select({
               id: sessionScopeRules.id,
@@ -74,14 +122,9 @@ export class SessionResolver {
               displayLabel: sessionScopeRules.displayLabel,
             })
             .from(sessionScopeRules)
-            .where(
-              and(
-                eq(sessionScopeRules.sessionId, session.id),
-                eq(sessionScopeRules.userId, userId),
-              ),
-            )
+            .where(and(eq(sessionScopeRules.sessionId, id), eq(sessionScopeRules.userId, userId)))
             .all()
         : [];
-    return { ...session, rules };
+    return { id, status, label, bindingKind, externalKey, rules };
   }
 }
