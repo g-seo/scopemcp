@@ -510,6 +510,43 @@ describe('gdrive_read Shared Drive boundaries', () => {
   );
 
   it.each([{}, { driveId: true }])(
+    'denies a shortcut or shortcut target claiming its own ID as shared drive as SHARED_DRIVE_CONFLICT (%j)',
+    async (aliases) => {
+      const direct = createDriveWorkspace(
+        [
+          { id: 'DocA', title: 'Self', kind: 'shortcut', sharedDrive: 'DocA', target: 'DocX' },
+          { id: 'DocX', title: 'Target', kind: 'file', body: 'private body' },
+        ],
+        { aliases },
+      );
+      expectDenied(
+        await read(direct, [scopeRule('DocA', false, 'file')], 'DocA'),
+        'SHARED_DRIVE_CONFLICT',
+        'DocA',
+      );
+      expect(direct.calls).toHaveLength(1);
+
+      const target = createDriveWorkspace(
+        [
+          { id: 'Folder', title: 'Folder', kind: 'folder' },
+          { id: 'Link', title: 'Link', kind: 'shortcut', parent: 'Folder', target: 'SelfTarget' },
+          {
+            id: 'SelfTarget',
+            title: 'Target',
+            kind: 'file',
+            sharedDrive: 'SelfTarget',
+            body: 'private body',
+          },
+        ],
+        { aliases },
+      );
+      const rules = [scopeRule('Folder'), scopeRule('SelfTarget', false, 'file')];
+      expectDenied(await read(target, rules, 'Link'), 'SHARED_DRIVE_CONFLICT', 'Link');
+      expect(target.calls.some(({ name }) => name === 'read_file_content')).toBe(false);
+    },
+  );
+
+  it.each([{}, { driveId: true }])(
     'denies a regular file claiming its own ID as shared drive, even on a direct rule (%j)',
     async (aliases) => {
       for (const rule of [scopeRule('SelfDrive', false, 'file'), scopeRule('SelfDrive')]) {

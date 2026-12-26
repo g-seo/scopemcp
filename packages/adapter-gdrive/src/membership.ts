@@ -163,6 +163,11 @@ export async function verifyMembership(
   }
 }
 
+/** Only a folder can be a shared drive root, so a file or shortcut naming itself is contradictory. */
+function claimsOwnSharedDrive(item: DriveItem): boolean {
+  return item.kind !== 'folder' && item.sharedDriveId === item.id;
+}
+
 export interface AccessibleFile {
   /** Proof of the regular file whose content is returned (the target for a shortcut). */
   proof: MembershipProof;
@@ -180,6 +185,7 @@ export async function resolveAccessibleFile(
 ): Promise<AccessibleFile | Denial> {
   if (item.trashed) return { deny: 'TRASHED' };
   if (item.kind === 'folder') return { deny: 'FOLDER_NOT_READABLE' };
+  if (claimsOwnSharedDrive(item)) return { deny: 'SHARED_DRIVE_CONFLICT' };
   if (item.kind === 'file') {
     const proof = await verifyMembership(ctx, item);
     return 'deny' in proof ? proof : { proof };
@@ -196,6 +202,7 @@ export async function resolveAccessibleFile(
   if (target.trashed) return { deny: 'SHORTCUT_TARGET_TRASHED' };
   if (target.kind === 'shortcut') return { deny: 'SHORTCUT_CHAIN' };
   if (target.kind === 'folder') return { deny: 'SHORTCUT_TARGET_FOLDER' };
+  if (claimsOwnSharedDrive(target)) return { deny: 'SHARED_DRIVE_CONFLICT' };
   const proof = await verifyMembership(ctx, target);
   if ('deny' in proof) return { deny: `SHORTCUT_TARGET_${proof.deny}` };
   return { proof, shortcut };
