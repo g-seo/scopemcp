@@ -419,6 +419,8 @@ export function upstreamDispatcher(mocks: { notion?: MockNotion; google?: MockGo
     attempts,
     googleAttempts: () => attempts.filter(({ service }) => service === 'google').length,
     gate: null as null | ((call: DriveCall, phase: 'before' | 'after') => Promise<void> | void),
+    /** Returns a synthesized Drive tool result for a call, or undefined to use the mock. */
+    driveResult: null as null | ((call: DriveCall) => unknown),
     async fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
       const url = input instanceof Request ? input.url : String(input);
       const parsed = URL.parse(url);
@@ -429,20 +431,26 @@ export function upstreamDispatcher(mocks: { notion?: MockNotion; google?: MockGo
       attempts.push({ service: google ? 'google' : notion ? 'notion' : 'other', url });
       if (google && mocks.google) {
         let call: DriveCall | null = null;
+        let id: unknown;
         if (typeof init?.body === 'string') {
           try {
             const rpc = JSON.parse(init.body) as {
+              id?: unknown;
               method?: string;
               params?: { name?: string; arguments?: Record<string, unknown> };
             };
             if (rpc.method === 'tools/call') {
               call = { name: String(rpc.params?.name), args: rpc.params?.arguments ?? {} };
+              id = rpc.id;
             }
           } catch {
             // Not JSON-RPC.
           }
         }
         if (call) await dispatcher.gate?.(call, 'before');
+        const synthesized = call ? dispatcher.driveResult?.(call) : undefined;
+        if (synthesized !== undefined)
+          return Response.json({ jsonrpc: '2.0', id, result: synthesized });
         const response = await mocks.google.fetch(input, init);
         if (call) await dispatcher.gate?.(call, 'after');
         return response;
