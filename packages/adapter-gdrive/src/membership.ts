@@ -99,6 +99,7 @@ export async function verifyMembership(
   const isContradictoryRoot = (node: DriveItem) =>
     node.sharedDriveId === node.id && node.parentId !== null;
   if (isContradictoryRoot(item)) return { deny: 'SHARED_DRIVE_CONFLICT' };
+  if (item.parentId === item.id) return { deny: 'CYCLE' };
 
   const direct = rules.find(
     (rule) => rule.resourceId === item.id && rule.resourceType === kindOf(item),
@@ -140,7 +141,10 @@ export async function verifyMembership(
       ? parentDrive === sharedDrive || (parentDrive === null && parent.id === sharedDrive)
       : parentDrive === null;
     if (!consistent || isContradictoryRoot(parent)) return { deny: 'SHARED_DRIVE_CONFLICT' };
-    if (viaSharedDrive && parent.parentId !== null) return { deny: 'SHARED_DRIVE_CONFLICT' };
+    // The node named as the shared drive is its root, however it was reached, so it has no parent.
+    if (parent.id === sharedDrive && parent.parentId !== null) {
+      return { deny: 'SHARED_DRIVE_CONFLICT' };
+    }
     // The fetched metadata already proves a cycle, so deny before trusting this node as a boundary.
     if (parent.parentId !== null && visited.has(parent.parentId)) return { deny: 'CYCLE' };
 

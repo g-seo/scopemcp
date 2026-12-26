@@ -216,6 +216,14 @@ describe('gdrive_read speculative read and Early-Stop walk', () => {
     expectDenied(await read(direct, [scopeRule('Allowed')], 'DocA'), 'CYCLE', 'DocA');
   });
 
+  it('denies a directly approved file that names itself as its parent', async () => {
+    const ws = createDriveWorkspace([
+      { id: 'Loop', title: 'Loop', kind: 'file', parent: 'Loop', body: 'private body' },
+    ]);
+    expectDenied(await read(ws, [scopeRule('Loop', false, 'file')], 'Loop'), 'CYCLE', 'Loop');
+    expect(ws.calls.filter(({ name }) => name === 'get_file_metadata')).toHaveLength(1);
+  });
+
   it('denies ancestor cycles, non-folder ancestors and walks beyond the depth limit', async () => {
     const ws = createDriveWorkspace([
       { id: 'CycA', title: 'A', kind: 'folder', parent: 'CycB' },
@@ -428,6 +436,78 @@ describe('gdrive_read Shared Drive boundaries', () => {
       'SelfRoot',
     );
   });
+
+  it.each([{}, { driveId: true }])(
+    'denies an explicit parent named as the shared drive that omits its drive ID but reports a parent (%j)',
+    async (aliases) => {
+      const tree: DriveNode[] = [
+        { id: 'Above', title: 'Above', kind: 'folder' },
+        { id: 'FakeRoot', title: 'Fake root', kind: 'folder', parent: 'Above' },
+        { id: 'Mid', title: 'Mid', kind: 'folder', parent: 'FakeRoot', sharedDrive: 'FakeRoot' },
+        {
+          id: 'DocS',
+          title: 'Doc',
+          kind: 'file',
+          parent: 'FakeRoot',
+          sharedDrive: 'FakeRoot',
+          body: 'private body',
+        },
+        {
+          id: 'DocM',
+          title: 'Doc',
+          kind: 'file',
+          parent: 'Mid',
+          sharedDrive: 'FakeRoot',
+          body: 'private body',
+        },
+      ];
+      const ws = createDriveWorkspace(tree, { aliases });
+      const rules = [scopeRule('FakeRoot')];
+      expectDenied(await read(ws, rules, 'DocS'), 'SHARED_DRIVE_CONFLICT', 'DocS');
+      expectDenied(await read(ws, rules, 'DocM'), 'SHARED_DRIVE_CONFLICT', 'DocM');
+      expect(ws.calls.some(({ args }) => args.fileId === 'Above')).toBe(false);
+    },
+  );
+
+  it.each([{}, { driveId: true }])(
+    'allows a parentless shared drive root that omits its own drive ID (%j)',
+    async (aliases) => {
+      const ws = createDriveWorkspace(
+        [
+          { id: 'PlainRoot', title: 'Plain root', kind: 'folder' },
+          {
+            id: 'RootDoc',
+            title: 'Doc',
+            kind: 'file',
+            parent: 'PlainRoot',
+            omitParent: true,
+            sharedDrive: 'PlainRoot',
+            body: 'root body',
+          },
+          {
+            id: 'ChildDoc',
+            title: 'Doc',
+            kind: 'file',
+            parent: 'PlainRoot',
+            sharedDrive: 'PlainRoot',
+            body: 'child body',
+          },
+        ],
+        { aliases },
+      );
+      const rules = [scopeRule('PlainRoot')];
+      expect(await read(ws, rules, 'RootDoc')).toMatchObject({
+        decision: 'ALLOW',
+        reasonCode: 'ALLOW_SHARED_DRIVE',
+        sanitizedPayload: { text: 'root body' },
+      });
+      expect(await read(ws, rules, 'ChildDoc')).toMatchObject({
+        decision: 'ALLOW',
+        reasonCode: 'ALLOW_ANCESTOR',
+        sanitizedPayload: { text: 'child body' },
+      });
+    },
+  );
 
   it('does not loop from a shared drive ID back to the item itself', async () => {
     const ws = createDriveWorkspace([
