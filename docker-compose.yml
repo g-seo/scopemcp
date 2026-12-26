@@ -3,6 +3,17 @@ services:
     build: .
     init: true
     restart: unless-stopped
+    # Optional settings such as GOOGLE_CLIENT_ID. A missing .env file is not an error.
+    env_file:
+      - path: .env
+        required: false
+    # Pinned for the container, so values copied from .env.example cannot break networking or
+    # move the database off the persistent volume.
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      DATABASE_PATH: /data/scopemcp.db
+      WEB_DIST: /app/web
     ports:
       # Loopback only. Put a TLS reverse proxy or a tunnel in front for remote clients.
       - "127.0.0.1:3000:3000"
