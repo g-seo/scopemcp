@@ -509,17 +509,27 @@ describe('gdrive_read Shared Drive boundaries', () => {
     },
   );
 
-  it('does not loop from a shared drive ID back to the item itself', async () => {
-    const ws = createDriveWorkspace([
-      { id: 'SelfDrive', title: 'Self', kind: 'file', sharedDrive: 'SelfDrive', body: 'x' },
-    ]);
-    expectDenied(
-      await read(ws, [scopeRule('SelfDrive')], 'SelfDrive'),
-      'NO_ANCESTOR_MATCH',
-      'SelfDrive',
-    );
-    expect(ws.calls).toHaveLength(2);
-  });
+  it.each([{}, { driveId: true }])(
+    'denies a regular file claiming its own ID as shared drive, even on a direct rule (%j)',
+    async (aliases) => {
+      for (const rule of [scopeRule('SelfDrive', false, 'file'), scopeRule('SelfDrive')]) {
+        const ws = createDriveWorkspace(
+          [
+            {
+              id: 'SelfDrive',
+              title: 'Self',
+              kind: 'file',
+              sharedDrive: 'SelfDrive',
+              body: 'private body',
+            },
+          ],
+          { aliases },
+        );
+        expectDenied(await read(ws, [rule], 'SelfDrive'), 'SHARED_DRIVE_CONFLICT', 'SelfDrive');
+        expect(ws.calls.filter(({ name }) => name === 'get_file_metadata')).toHaveLength(1);
+      }
+    },
+  );
 });
 
 describe('gdrive_read shortcuts', () => {

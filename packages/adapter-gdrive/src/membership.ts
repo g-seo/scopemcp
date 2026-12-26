@@ -95,9 +95,9 @@ export async function verifyMembership(
     reasonCode,
   });
 
-  // A shared drive root has no parent. Any node claiming both is contradictory metadata.
+  // A shared drive root is a parentless folder. Any other node claiming to be one is contradictory.
   const isContradictoryRoot = (node: DriveItem) =>
-    node.sharedDriveId === node.id && node.parentId !== null;
+    node.sharedDriveId === node.id && (node.kind !== 'folder' || node.parentId !== null);
   if (isContradictoryRoot(item)) return { deny: 'SHARED_DRIVE_CONFLICT' };
   if (item.parentId === item.id) return { deny: 'CYCLE' };
 
