@@ -1,3 +1,4 @@
+import { gdriveAdapter } from '@scopemcp/adapter-gdrive';
 import { notionAdapter } from '@scopemcp/adapter-notion';
 import {
   AdapterRegistry,
@@ -130,7 +131,10 @@ describe.each(['HTTP', 'in-process'] as const)('Notion OAuth connection (%s)', (
     expect(
       await (await fetch('/api/status', { headers: { Cookie: admin.cookie } })).json(),
     ).toMatchObject({
-      adapters: [{ id: 'notion', status: 'active' }],
+      adapters: [
+        { id: 'notion', configured: true, status: 'active' },
+        { id: 'gdrive', configured: false, status: 'not_configured' },
+      ],
     });
 
     const { tokens } = await obtainTokens(fetch, admin);
@@ -158,7 +162,11 @@ describe.each(['HTTP', 'in-process'] as const)('Notion OAuth connection (%s)', (
       'notion_query_database',
     ]);
     expect(await call('scope_status')).toMatchObject({
-      result: { structuredContent: { adapters: [{ status: 'active' }] } },
+      result: {
+        structuredContent: {
+          adapters: [{ status: 'active' }, { id: 'gdrive', status: 'not_configured' }],
+        },
+      },
     });
     expect(await call('notion_fetch')).toMatchObject({
       result: {
@@ -203,7 +211,11 @@ describe.each(['HTTP', 'in-process'] as const)('Notion OAuth connection (%s)', (
     );
     expect(await tools()).toEqual(['scope_status']);
     expect(await call('scope_status')).toMatchObject({
-      result: { structuredContent: { adapters: [{ status: 'not_connected' }] } },
+      result: {
+        structuredContent: {
+          adapters: [{ status: 'not_connected' }, { id: 'gdrive', status: 'not_configured' }],
+        },
+      },
     });
     await expect(invoker.invoke('notion-search', { query: 'q' })).rejects.toMatchObject({
       code: 'NOT_CONNECTED',
@@ -325,7 +337,7 @@ describe('Notion disconnect upstream revocation (in-process)', () => {
       createApp({
         db,
         publicBaseUrl: BASE,
-        adapters: new AdapterRegistry([notionAdapter]),
+        adapters: new AdapterRegistry([notionAdapter, gdriveAdapter]),
         webDist: '.',
         now: clock,
         notionMcpUrl: mock.mcpUrl,

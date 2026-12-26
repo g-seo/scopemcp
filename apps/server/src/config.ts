@@ -3,6 +3,16 @@ import { fileURLToPath } from 'node:url';
 import { upstreamUrl } from '@scopemcp/core';
 import { APPROVAL_TTL_MS } from './approvals.js';
 
+/** Personal GCP OAuth 2.0 client for Google Drive (D1). Absent when Google Drive is not set up. */
+export interface GoogleConfig {
+  clientId: string;
+  clientSecret: string;
+  /** Sent as x-goog-user-project on Drive MCP requests only, for quota and billing. */
+  cloudProject?: string;
+  /** Overrides the Drive MCP endpoint, for local mock testing. */
+  mcpUrl?: string;
+}
+
 export interface Config {
   host: string;
   port: number;
@@ -10,6 +20,7 @@ export interface Config {
   webDist: string;
   publicBaseUrl: string;
   notionMcpUrl?: string;
+  google?: GoogleConfig;
   approvalTtlMs: number;
   debugProtocol: boolean;
 }
@@ -20,6 +31,52 @@ function parseDebugProtocol(value: string | undefined): boolean {
   if (value === '1' || normalized === 'true') return true;
   if (value === '0' || normalized === 'false') return false;
   throw new Error('SCOPEMCP_DEBUG_PROTOCOL must be one of 1, 0, true or false');
+}
+
+/** A GCP project ID (6–30 lowercase letters, digits or hyphens) or a numeric project number. */
+const GCP_PROJECT = /^(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[1-9][0-9]{0,19})$/;
+
+function mcpUrlFrom(name: string, value: string | undefined): string | undefined {
+  const url = value?.trim();
+  if (url === undefined) return undefined;
+  try {
+    upstreamUrl(url);
+  } catch {
+    throw new Error(
+      `${name} must be an HTTPS URL or an HTTP loopback URL without credentials or a fragment`,
+    );
+  }
+  return url;
+}
+
+/**
+ * Reads the optional Google Drive OAuth client. A missing or entirely blank pair leaves Google
+ * Drive unconfigured. Error messages name the variable but never echo a credential.
+ */
+function googleConfig(env: NodeJS.ProcessEnv): GoogleConfig | undefined {
+  const clientId = env.GOOGLE_CLIENT_ID?.trim() ?? '';
+  const clientSecret = env.GOOGLE_CLIENT_SECRET?.trim() ?? '';
+  const mcpUrl = mcpUrlFrom('GDRIVE_MCP_URL', env.GDRIVE_MCP_URL);
+  const cloudProject = env.GOOGLE_CLOUD_PROJECT;
+  if (cloudProject !== undefined && !GCP_PROJECT.test(cloudProject)) {
+    throw new Error(
+      'GOOGLE_CLOUD_PROJECT must be a Google Cloud project ID or project number without spaces',
+    );
+  }
+  if (!clientId && !clientSecret) return undefined;
+  if (!clientId || !clientSecret) {
+    throw new Error('GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set together');
+  }
+  // Printable ASCII only: the values end up in form bodies and URLs.
+  if (!/^[\x21-\x7e]+$/.test(clientId) || !/^[\x20-\x7e]+$/.test(clientSecret)) {
+    throw new Error('GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET contains invalid characters');
+  }
+  return {
+    clientId,
+    clientSecret,
+    ...(cloudProject !== undefined && { cloudProject }),
+    ...(mcpUrl !== undefined && { mcpUrl }),
+  };
 }
 
 export function normalizeAdvertisedHost(host: string): string {
@@ -60,19 +117,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const host = env.HOST || '127.0.0.1';
   const publicBaseUrl = env.PUBLIC_BASE_URL?.trim();
-  const notionMcpUrl = env.NOTION_MCP_URL?.trim();
-  if (notionMcpUrl !== undefined) {
-    try {
-      upstreamUrl(notionMcpUrl);
-    } catch {
-      throw new Error(
-        'NOTION_MCP_URL must be an HTTPS URL or an HTTP loopback URL without credentials or a fragment',
-      );
-    }
-  }
+  const notionMcpUrl = mcpUrlFrom('NOTION_MCP_URL', env.NOTION_MCP_URL);
+  const google = googleConfig(env);
   const debugProtocol = parseDebugProtocol(env.SCOPEMCP_DEBUG_PROTOCOL);
   return {
     notionMcpUrl,
+    ...(google !== undefined && { google }),
     debugProtocol,
     approvalTtlMs: approvalTtlSeconds * 1000,
     host,

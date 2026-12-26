@@ -257,6 +257,9 @@ importers:
       '@hono/node-server':
         specifier: 'catalog:'
         version: 2.1.13(hono@5.0.5)
+      '@scopemcp/adapter-gdrive':
+        specifier: workspace:*
+        version: link:../../packages/adapter-gdrive
       '@scopemcp/adapter-notion':
         specifier: workspace:*
         version: link:../../packages/adapter-notion

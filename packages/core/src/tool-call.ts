@@ -17,6 +17,7 @@ import { SessionResolver } from './session-resolver.js';
 import {
   createScopedUpstreamInvoker,
   UpstreamAccessError,
+  type UpstreamAccountPin,
   type UpstreamToolTransport,
 } from './upstream-transport.js';
 
@@ -185,6 +186,7 @@ export async function runAdapterTool({
   sessionRules,
   transport,
   sessionCaps,
+  accountPin,
 }: {
   db: Database;
   now: () => number;
@@ -197,11 +199,18 @@ export async function runAdapterTool({
   rules: ScopeRule[];
   /**
    * Every active rule of the session, across adapters, used only for cross-service masking.
-   * When omitted, the rules are read from the database for this user and session.
+   * A function is called when the payload is delivered, so grants revoked while the upstream
+   * request was in flight no longer unmask references. When omitted, the rules are read from
+   * the database for this user and session at delivery.
    */
-  sessionRules?: readonly ScopeRule[];
+  sessionRules?: readonly ScopeRule[] | (() => readonly ScopeRule[]);
   transport: UpstreamToolTransport;
   sessionCaps: SessionCapabilityBag;
+  /**
+   * Pins every upstream invocation of this call to one account (D7). The pin is checked again
+   * after the adapter finishes, so a mid-call account switch always ends in an opaque DENY.
+   */
+  accountPin?: UpstreamAccountPin;
 }) {
   const started = performance.now();
   const ts = now();
@@ -219,7 +228,13 @@ export async function runAdapterTool({
 
   if (spec && allowedActions.includes(spec.action)) {
     try {
-      const scoped = createScopedUpstreamInvoker({ adapter, userId, allowedActions, transport });
+      const scoped = createScopedUpstreamInvoker({
+        adapter,
+        userId,
+        allowedActions,
+        transport,
+        ...(accountPin === undefined ? {} : { pin: accountPin }),
+      });
       const upstream: typeof scoped = {
         async invoke(name, upstreamArgs) {
           const result = await scoped.invoke(name, upstreamArgs);
@@ -236,6 +251,9 @@ export async function runAdapterTool({
         sessionCaps,
       });
       ({ targetId, reasonCode } = outcome);
+      // An adapter may swallow a failed invocation (for example partial search results), so the
+      // account must still match before any payload or audit evidence is accepted.
+      accountPin?.assert();
       if (outcome.decision === 'ALLOW') {
         try {
           const payload = outcome.sanitizedPayload;
@@ -244,7 +262,9 @@ export async function runAdapterTool({
             reasonCode = 'SERIALIZATION_ERROR';
           } else {
             const grants = collectCrossServiceGrants(
-              sessionRules ?? new SessionResolver(db).lookupById(userId, sessionId)?.rules ?? [],
+              (typeof sessionRules === 'function' ? sessionRules() : sessionRules) ??
+                new SessionResolver(db).lookupById(userId, sessionId)?.rules ??
+                [],
               sessionId,
             );
             const services = foreignServices(adapterId);

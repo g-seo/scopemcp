@@ -10,6 +10,7 @@ import { type TokenVault, VaultDecryptionError } from './vault.js';
 type UpstreamErrorCode =
   | 'TOOL_NOT_ALLOWED'
   | 'NOT_CONNECTED'
+  | 'ACCOUNT_CHANGED'
   | 'REAUTH_REQUIRED'
   | 'UPSTREAM_UNAVAILABLE'
   | 'UPSTREAM_ERROR';
@@ -20,12 +21,30 @@ export class UpstreamAccessError extends Error {
   }
 }
 
+/**
+ * Binds one execution (a tool call, a browse or a verification batch) to the upstream account
+ * that was connected when it started (D7). Created only by UpstreamTransport.pinAccount.
+ */
+export interface UpstreamAccountPin {
+  readonly userId: string;
+  readonly adapterId: string;
+  /** Verified, opaque account fingerprint of the credential the execution started with. */
+  readonly accountKeyHash: string;
+  /**
+   * Reloads the stored credential and throws UpstreamAccessError unless it is still active and
+   * belongs to the pinned account. A missing or changed identity always fails closed.
+   */
+  assert(): void;
+}
+
 export interface UpstreamToolTransport {
   callTool(req: {
     userId: string;
     adapterId: string;
     upstreamToolName: string;
     args: JsonObject;
+    /** When given, every credential use must belong to the pinned account. */
+    pin?: UpstreamAccountPin;
   }): Promise<unknown>;
 }
 
@@ -33,6 +52,7 @@ interface InvokerOptions {
   adapter: ScopeAdapter;
   userId: string;
   allowedActions: readonly ActionType[];
+  pin?: UpstreamAccountPin;
 }
 
 export function createScopedUpstreamInvoker({
@@ -40,6 +60,7 @@ export function createScopedUpstreamInvoker({
   userId,
   allowedActions,
   transport,
+  pin,
 }: InvokerOptions & { transport: UpstreamToolTransport }): ScopedUpstreamInvoker {
   const actions = new Set(allowedActions);
   return {
@@ -61,6 +82,7 @@ export function createScopedUpstreamInvoker({
         adapterId: adapter.manifest.id,
         upstreamToolName: name,
         args,
+        ...(pin === undefined ? {} : { pin }),
       });
     },
   };
@@ -173,6 +195,8 @@ async function rpcResult(response: Response, id: number): Promise<unknown> {
 
 export class UpstreamTransport implements UpstreamToolTransport {
   readonly #inflight = new Map<string, Promise<LoadedCredentials>>();
+  /** Issued pins and the OAuth connection each one was created from. */
+  readonly #pins = new WeakMap<UpstreamAccountPin, string | undefined>();
   private readonly vault: TokenVault;
   private readonly fetch: typeof globalThis.fetch;
   private readonly now: () => number;
@@ -208,6 +232,39 @@ export class UpstreamTransport implements UpstreamToolTransport {
     return createScopedUpstreamInvoker({ ...options, transport: this });
   }
 
+  /**
+   * Pins the user's currently active credential by its verified account fingerprint. Throws
+   * UpstreamAccessError when there is no active credential or it has no verified fingerprint,
+   * so a missing fingerprint can never establish account continuity.
+   */
+  pinAccount(userId: string, adapterId: string): UpstreamAccountPin {
+    const { accountKeyHash, connectionId } = this.loadActive(userId, adapterId).credentials;
+    if (accountKeyHash === undefined) throw new UpstreamAccessError('REAUTH_REQUIRED');
+    const pin: UpstreamAccountPin = Object.freeze({
+      userId,
+      adapterId,
+      accountKeyHash,
+      assert: () => {
+        this.matchPin(pin, this.loadActive(userId, adapterId));
+      },
+    });
+    this.#pins.set(pin, connectionId);
+    return pin;
+  }
+
+  /**
+   * Fails closed unless the loaded credential belongs to the pinned account and the same OAuth
+   * connection. A reconnect in between, even back to the same account, invalidated the grants
+   * the execution started with.
+   */
+  private matchPin(pin: UpstreamAccountPin | undefined, stored: LoadedCredentials): void {
+    if (pin === undefined) return;
+    const { accountKeyHash, connectionId } = stored.credentials;
+    if (accountKeyHash !== pin.accountKeyHash || connectionId !== this.#pins.get(pin)) {
+      throw new UpstreamAccessError('ACCOUNT_CHANGED');
+    }
+  }
+
   private loadActive(userId: string, adapterId: string): LoadedCredentials {
     let stored: ReturnType<TokenVault['loadCredentials']>;
     try {
@@ -227,13 +284,15 @@ export class UpstreamTransport implements UpstreamToolTransport {
     userId: string,
     adapterId: string,
     failedVersion: string,
+    pin: UpstreamAccountPin | undefined,
   ): Promise<LoadedCredentials> {
-    const key = JSON.stringify([userId, adapterId]);
+    // Pinned executions never share a refresh with another account's flight.
+    const key = JSON.stringify([userId, adapterId, pin?.accountKeyHash ?? null]);
     const pending = this.#inflight.get(key);
     if (pending) return pending;
 
     const flight = Promise.resolve()
-      .then(() => this.refreshCredentials(userId, adapterId, failedVersion))
+      .then(() => this.refreshCredentials(userId, adapterId, failedVersion, pin))
       .finally(() => this.#inflight.delete(key));
     this.#inflight.set(key, flight);
     return flight;
@@ -243,8 +302,10 @@ export class UpstreamTransport implements UpstreamToolTransport {
     userId: string,
     adapterId: string,
     failedVersion: string,
+    pin: UpstreamAccountPin | undefined,
   ): Promise<LoadedCredentials> {
     const current = this.loadActive(userId, adapterId);
+    this.matchPin(pin, current);
     const { credentials, version } = current;
     if (
       version !== failedVersion &&
@@ -298,7 +359,9 @@ export class UpstreamTransport implements UpstreamToolTransport {
     ) {
       throw new UpstreamAccessError('NOT_CONNECTED');
     }
-    return this.loadActive(userId, adapterId);
+    const loaded = this.loadActive(userId, adapterId);
+    this.matchPin(pin, loaded);
+    return loaded;
   }
 
   async callTool({
@@ -306,18 +369,34 @@ export class UpstreamTransport implements UpstreamToolTransport {
     adapterId,
     upstreamToolName,
     args,
+    pin,
   }: Parameters<UpstreamToolTransport['callTool']>[0]): Promise<unknown> {
+    if (
+      pin !== undefined &&
+      (!this.#pins.has(pin) || pin.userId !== userId || pin.adapterId !== adapterId)
+    ) {
+      throw new UpstreamAccessError('TOOL_NOT_ALLOWED');
+    }
     let stored = this.loadActive(userId, adapterId);
+    this.matchPin(pin, stored);
     const { expiresAt } = stored.credentials;
     if (expiresAt !== null && expiresAt - this.refreshSkewMs <= this.now()) {
-      stored = await this.refresh(userId, adapterId, stored.version);
+      stored = await this.refresh(userId, adapterId, stored.version, pin);
     }
     const result = await this.mcpRequest(stored, adapterId, upstreamToolName, args);
-    if (result !== null) return result.value;
+    // The account may have changed while the request was in flight.
+    if (result !== null) {
+      pin?.assert();
+      return result.value;
+    }
 
-    stored = await this.refresh(userId, adapterId, stored.version);
+    pin?.assert();
+    stored = await this.refresh(userId, adapterId, stored.version, pin);
     const retry = await this.mcpRequest(stored, adapterId, upstreamToolName, args);
-    if (retry !== null) return retry.value;
+    if (retry !== null) {
+      pin?.assert();
+      return retry.value;
+    }
 
     this.vault.markReauthRequired(userId, adapterId, this.now(), stored.version);
     throw new UpstreamAccessError('REAUTH_REQUIRED');

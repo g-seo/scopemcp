@@ -3,7 +3,14 @@ import { isProfileSlug, schema, writeAuditLog } from '@scopemcp/core';
 import { and, eq } from 'drizzle-orm';
 import { type Context, Hono } from 'hono';
 import type { GatewayContext } from './app.js';
-import { browseAdapterScope, parseSessionRules, replaceSessionRules } from './bind.js';
+import {
+  browseAdapterScope,
+  checkPreparedSave,
+  parseSessionRules,
+  prepareRuleSave,
+  replaceSessionRules,
+  saveFailure,
+} from './bind.js';
 import { readJson, rejectBearer, requireHumanSession } from './control-plane.js';
 import { profileResource } from './oauth.js';
 
@@ -47,9 +54,14 @@ export function registerFallbackSessionRoutes(app: Hono, ctx: GatewayContext) {
     if ('error' in parsed) return c.json({ error: parsed.error }, 400);
 
     const { userId } = c.get('humanSession');
+    // A new session has no stored grants, so every Drive rule is verified live (D12).
+    const prepared = await prepareRuleSave(ctx, userId, parsed, undefined);
+    if ('error' in prepared) return saveFailure(c, prepared);
     const id = randomUUID();
     const created = db.transaction(
       (tx) => {
+        const stale = checkPreparedSave(tx, userId, undefined, prepared);
+        if (stale) return stale;
         const ts = now();
         const result = tx
           .insert(workSessions)
@@ -67,20 +79,20 @@ export function registerFallbackSessionRoutes(app: Hono, ctx: GatewayContext) {
             target: [workSessions.userId, workSessions.bindingKind, workSessions.externalKey],
           })
           .run();
-        if (!result.changes) return false;
+        if (!result.changes) return { status: 409, error: 'slug_taken' } as const;
         replaceSessionRules(tx, {
-          ...parsed,
           userId,
           sessionId: id,
+          prepared,
           now: ts,
           addedVia: 'initial_bind',
         });
-        return true;
+        return null;
       },
       { behavior: 'immediate' },
     );
 
-    if (!created) return c.json({ error: 'slug_taken' }, 409);
+    if (created) return saveFailure(c, created);
     const common = { id, label, ruleCount: parsed.rules.length };
     if (typeof slug === 'string') {
       return c.json({ ...common, slug, mcpUrl: profileResource(ctx, slug) }, 201);
@@ -99,6 +111,18 @@ export function registerFallbackSessionRoutes(app: Hono, ctx: GatewayContext) {
     const { userId } = c.get('humanSession');
     const sessionId = c.req.param('id');
     const owner = ownedSession(userId, sessionId);
+    const editable = (row: { bindingKind: string } | undefined) =>
+      row?.bindingKind === 'signed_token' || row?.bindingKind === 'profile_url';
+    // Check ownership and binding kind before any upstream verification.
+    if (
+      !editable(
+        db.select({ bindingKind: workSessions.bindingKind }).from(workSessions).where(owner).get(),
+      )
+    ) {
+      return c.json({ error: 'not_found' }, 404);
+    }
+    const prepared = await prepareRuleSave(ctx, userId, parsed, sessionId);
+    if ('error' in prepared) return saveFailure(c, prepared);
     const updated = db.transaction(
       (tx) => {
         const row = tx
@@ -106,15 +130,17 @@ export function registerFallbackSessionRoutes(app: Hono, ctx: GatewayContext) {
           .from(workSessions)
           .where(owner)
           .get();
-        if (row?.bindingKind !== 'signed_token' && row?.bindingKind !== 'profile_url') return false;
+        if (!editable(row)) return { status: 404, error: 'not_found' } as const;
+        const stale = checkPreparedSave(tx, userId, sessionId, prepared);
+        if (stale) return stale;
         const ts = now();
-        replaceSessionRules(tx, { ...parsed, userId, sessionId, now: ts, addedVia: 'ui_edit' });
+        replaceSessionRules(tx, { userId, sessionId, prepared, now: ts, addedVia: 'ui_edit' });
         tx.update(workSessions).set({ status: 'active', updatedAt: ts }).where(owner).run();
-        return true;
+        return null;
       },
       { behavior: 'immediate' },
     );
-    if (!updated) return c.json({ error: 'not_found' }, 404);
+    if (updated) return saveFailure(c, updated);
     ctx.sessionCaps.clear(sessionId);
     return c.json({ ok: true, ruleCount: parsed.rules.length });
   });

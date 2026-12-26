@@ -1,4 +1,5 @@
 import { serve } from '@hono/node-server';
+import { gdriveAdapter } from '@scopemcp/adapter-gdrive';
 import { notionAdapter } from '@scopemcp/adapter-notion';
 import {
   AdapterRegistry,
@@ -17,14 +18,17 @@ export async function startServer(
     Config,
     'host' | 'port' | 'databasePath' | 'webDist' | 'publicBaseUrl' | 'notionMcpUrl'
   > &
-    Partial<Pick<Config, 'approvalTtlMs' | 'debugProtocol'>>,
+    Partial<Pick<Config, 'approvalTtlMs' | 'debugProtocol' | 'google'>>,
   {
     now,
     vaultKeyring,
-    adapters = new AdapterRegistry([notionAdapter]),
+    adapters = new AdapterRegistry([notionAdapter, gdriveAdapter]),
     protocolLogger,
+    fetch,
   }: {
     now?: () => number;
+    /** Upstream fetch, for tests against local mocks. */
+    fetch?: typeof globalThis.fetch;
     adapters?: AdapterRegistry;
     vaultKeyring?: VaultKeyring;
     protocolLogger?: ProtocolLogger;
@@ -32,13 +36,16 @@ export async function startServer(
 ): Promise<{ url: string; db: Database; close(): Promise<void> }> {
   const db = openDatabase(config.databasePath);
   try {
+    const { google, ...appConfig } = config;
     const upstream = createUpstreamServices({
       db,
       now,
+      fetch,
+      google,
       vaultKeyring:
         vaultKeyring ?? loadVaultKeyring({ databasePath: config.databasePath, env: process.env }),
     });
-    const app = createApp({ ...config, db, adapters, now, upstream, protocolLogger });
+    const app = createApp({ ...appConfig, db, adapters, now, upstream, protocolLogger });
     return await new Promise((resolve, reject) => {
       const server = serve(
         { fetch: app.fetch, hostname: config.host, port: config.port },

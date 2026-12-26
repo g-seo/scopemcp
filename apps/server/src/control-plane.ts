@@ -170,6 +170,33 @@ function credentials(body: Record<string, unknown>) {
   return { email, password };
 }
 
+/**
+ * Whether an adapter's upstream may be contacted at all. Google Drive needs the operator's GCP
+ * OAuth client (D1); without it, stored Drive credentials and grants stay dormant (D11).
+ */
+export function adapterConfigured(ctx: GatewayContext, adapterId: string): boolean {
+  const adapter = ctx.adapters.get(adapterId);
+  if (!adapter) return false;
+  return adapter.manifest.authSpec.kind !== 'oauth2_gcp' || ctx.upstream.google !== undefined;
+}
+
+/** A stored account-bound credential is usable only with a verified account fingerprint (D7). */
+function hasAccountFingerprint(ctx: GatewayContext, userId: string, adapterId: string): boolean {
+  try {
+    return Boolean(
+      ctx.upstream.vault.loadCredentials(userId, adapterId)?.credentials.accountKeyHash,
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Connection status of every registered adapter for one user. 'active' means configured and
+ * usable: an unconfigured adapter reports 'not_configured' even when SQLite holds an active
+ * credential, and an account-bound credential without a verified fingerprint reports
+ * 'reauth_required'. Credentials, fingerprints and client secrets are never included.
+ */
 export function adapterStatuses(ctx: GatewayContext, userId: string) {
   const credentials = ctx.db
     .select({
@@ -180,11 +207,33 @@ export function adapterStatuses(ctx: GatewayContext, userId: string) {
     .where(eq(upstreamCredentials.userId, userId))
     .all();
   const statuses = new Map(credentials.map(({ adapterId, status }) => [adapterId, status]));
-  return ctx.adapters.ids().map((id) => ({
-    id,
-    displayName: ctx.adapters.get(id)?.manifest.displayName ?? id,
-    status: statuses.get(id) ?? 'not_connected',
-  }));
+  return ctx.adapters.ids().map((id) => {
+    const manifest = ctx.adapters.get(id)?.manifest;
+    const configured = adapterConfigured(ctx, id);
+    let status: string = statuses.get(id) ?? 'not_connected';
+    if (!configured) status = 'not_configured';
+    else if (
+      status === 'active' &&
+      manifest?.authSpec.kind === 'oauth2_gcp' &&
+      !hasAccountFingerprint(ctx, userId, id)
+    ) {
+      status = 'reauth_required';
+    }
+    return { id, displayName: manifest?.displayName ?? id, configured, status };
+  });
+}
+
+/** IDs of the adapters that are configured and active for this user. */
+export function availableAdapterIds(ctx: GatewayContext, userId: string): Set<string> {
+  return new Set(
+    adapterStatuses(ctx, userId)
+      .filter(({ status }) => status === 'active')
+      .map(({ id }) => id),
+  );
+}
+
+export function isAdapterAvailable(ctx: GatewayContext, userId: string, adapterId: string) {
+  return availableAdapterIds(ctx, userId).has(adapterId);
 }
 
 export function registerControlPlane(app: Hono, ctx: GatewayContext) {

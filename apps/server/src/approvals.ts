@@ -1,10 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { type Database, isPlainObject, schema, writeAuditLog } from '@scopemcp/core';
+import {
+  type Database,
+  isPlainObject,
+  schema,
+  type UpstreamAccountPin,
+  writeAuditLog,
+} from '@scopemcp/core';
 import { and, desc, eq, gt, inArray } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { GatewayContext } from './app.js';
-import { parseRules } from './bind.js';
-import { readJson, rejectBearer, requireHumanSession } from './control-plane.js';
+import { parseRule } from './bind.js';
+import {
+  isAdapterAvailable,
+  readJson,
+  rejectBearer,
+  requireHumanSession,
+} from './control-plane.js';
+import { GDRIVE, verifyDriveGrants } from './drive.js';
 import { randomToken, safeEqual } from './security.js';
 
 const { approvalRequests, sessionScopeRules, workSessions } = schema;
@@ -54,8 +66,12 @@ export function createExpansionRequest(
   const adapter = ctx.adapters.get(adapterId);
   const reason = args.reason.trim();
   if (!adapter || !reason || reason.length > 500) return { error: 'INVALID_REQUEST' } as const;
-  const rule = parseRules([{ selector: args.selector }], adapter.manifest.selectorSchema)?.[0];
-  if (!rule) return { error: 'INVALID_REQUEST' } as const;
+  // Only configured and active adapters accept requests, and each request is validated against
+  // its own adapter's selector schema, whatever union the advertised schema allows.
+  if (!isAdapterAvailable(ctx, userId, adapterId)) return { error: 'INVALID_REQUEST' } as const;
+  const parsed = parseRule(adapter, { selector: args.selector });
+  if (!parsed) return { error: 'INVALID_REQUEST' } as const;
+  const rule = { selector: parsed.selector, displayLabel: parsed.displayLabel };
 
   const id = randomUUID();
   return ctx.db.transaction(
@@ -182,48 +198,106 @@ export function registerApprovalRoutes(app: Hono, ctx: GatewayContext) {
     });
   });
 
+  type Decision =
+    { error: string; code: 403 | 404 | 409 | 410 | 502 } | { ok: true; status: string };
+
+  /**
+   * Checks a decision against the current row. Called once before any live verification and
+   * again inside the decision transaction, so a request changed in between is never decided.
+   */
+  function inspect(
+    tx: Pick<Database, 'select' | 'update'>,
+    {
+      id,
+      userId,
+      nonce,
+      approved,
+    }: { id: string; userId: string; nonce: unknown; approved: boolean },
+  ) {
+    const row = tx
+      .select()
+      .from(approvalRequests)
+      .where(and(eq(approvalRequests.id, id), eq(approvalRequests.kind, 'scope_expansion')))
+      .get();
+    if (!row) return { error: 'not_found', code: 404 } as const;
+    if (row.userId !== userId) return { error: 'forbidden', code: 403 } as const;
+    if (typeof nonce !== 'string' || !safeEqual(nonce, row.csrfNonce)) {
+      return { error: 'approval_nonce_invalid', code: 403 } as const;
+    }
+    if (row.status !== 'PENDING') return { error: 'approval_closed', code: 409 } as const;
+    const now = ctx.now();
+    if (row.expiresAt <= now) return { expired: true, row, now } as const;
+    const adapter = ctx.adapters.get(row.adapterId);
+    const parsed = adapter ? parseRule(adapter, row.payload) : null;
+    const rule = parsed && { selector: parsed.selector, displayLabel: parsed.displayLabel };
+    if (approved) {
+      const session = tx
+        .select({ status: workSessions.status })
+        .from(workSessions)
+        .where(and(eq(workSessions.id, row.sessionId), eq(workSessions.userId, userId)))
+        .get();
+      if (session?.status !== 'active') return { error: 'session_inactive', code: 409 } as const;
+      if (!rule) return { error: 'invalid_selector', code: 409 } as const;
+      if (!isAdapterAvailable(ctx, userId, row.adapterId)) {
+        return { error: 'adapter_unavailable', code: 409 } as const;
+      }
+    }
+    return { row, rule, now } as const;
+  }
+
   for (const action of ['approve', 'deny'] as const) {
     api.post(`/api/approvals/:id/${action}`, rejectBearer, requireCsrf, async (c) => {
       const { body, response } = await readJson(c);
       if (response) return response;
       const { userId } = c.get('humanSession');
       const id = c.req.param('id');
+      const approved = action === 'approve';
+      const input = { id, userId, nonce: body.csrfNonce, approved };
+
+      // A Drive grant is verified live before the decision transaction (D12). Deny stays local.
+      let pin: UpstreamAccountPin | undefined;
+      const preflight = inspect(ctx.db, input);
+      if (approved && 'rule' in preflight && preflight.rule && preflight.row.adapterId === GDRIVE) {
+        const verified = await verifyDriveGrants(ctx, userId, [preflight.rule.selector]);
+        if (!verified.ok) {
+          const code = verified.error === 'upstream_unavailable' ? 502 : 409;
+          return c.json({ error: verified.error }, code);
+        }
+        pin = verified.pin;
+      }
+
       const result = ctx.db.transaction(
-        (tx) => {
-          const row = tx
-            .select()
-            .from(approvalRequests)
-            .where(and(eq(approvalRequests.id, id), eq(approvalRequests.kind, 'scope_expansion')))
-            .get();
-          if (!row) return { error: 'not_found', code: 404 } as const;
-          if (row.userId !== userId) return { error: 'forbidden', code: 403 } as const;
-          if (typeof body.csrfNonce !== 'string' || !safeEqual(body.csrfNonce, row.csrfNonce)) {
-            return { error: 'approval_nonce_invalid', code: 403 } as const;
-          }
-          if (row.status !== 'PENDING') return { error: 'approval_closed', code: 409 } as const;
+        (tx): Decision => {
+          const checked = inspect(tx, input);
+          if ('error' in checked && checked.error) return checked;
+          const { row, now } = checked;
           const pending = and(eq(approvalRequests.id, id), eq(approvalRequests.status, 'PENDING'));
-          const now = ctx.now();
-          if (row.expiresAt <= now) {
+          if ('expired' in checked) {
             tx.update(approvalRequests)
               .set({ status: 'EXPIRED', decidedAt: now })
               .where(pending)
               .run();
-            return { error: 'approval_expired', code: 410 } as const;
+            return { error: 'approval_expired', code: 410 };
           }
-
-          const adapter = ctx.adapters.get(row.adapterId);
-          const rule = adapter && parseRules([row.payload], adapter.manifest.selectorSchema)?.[0];
-          const approved = action === 'approve';
+          const { rule } = checked;
           let matchingRuleIds: string[] = [];
-          if (approved) {
-            const session = tx
-              .select({ status: workSessions.status })
-              .from(workSessions)
-              .where(and(eq(workSessions.id, row.sessionId), eq(workSessions.userId, userId)))
-              .get();
-            if (session?.status !== 'active')
-              return { error: 'session_inactive', code: 409 } as const;
-            if (!rule) return { error: 'invalid_selector', code: 409 } as const;
+          if (approved && rule) {
+            // The verified payload and account must be the ones being approved.
+            if (
+              row.adapterId === GDRIVE &&
+              (!pin ||
+                !('rule' in preflight) ||
+                JSON.stringify(preflight.rule) !== JSON.stringify(rule))
+            ) {
+              return { error: 'approval_closed', code: 409 };
+            }
+            if (pin) {
+              try {
+                pin.assert();
+              } catch {
+                return { error: 'adapter_unavailable', code: 409 };
+              }
+            }
             const same = sameResourceRules(tx, {
               userId,
               sessionId: row.sessionId,
@@ -235,7 +309,7 @@ export function registerApprovalRoutes(app: Hono, ctx: GatewayContext) {
                 .set({ status: 'EXPIRED', decidedAt: now })
                 .where(pending)
                 .run();
-              return { error: 'already_allowed', code: 409 } as const;
+              return { error: 'already_allowed', code: 409 };
             }
             matchingRuleIds = same.map(({ id }) => id);
           }
@@ -245,7 +319,7 @@ export function registerApprovalRoutes(app: Hono, ctx: GatewayContext) {
             .set({ status, decidedAt: now })
             .where(pending)
             .run();
-          if (decided.changes !== 1) return { error: 'approval_closed', code: 409 } as const;
+          if (decided.changes !== 1) return { error: 'approval_closed', code: 409 };
           if (approved && rule && matchingRuleIds.length) {
             tx.update(sessionScopeRules)
               .set({ selector: rule.selector })
@@ -278,7 +352,7 @@ export function registerApprovalRoutes(app: Hono, ctx: GatewayContext) {
             reasonCode: approved ? 'HUMAN_APPROVED' : 'HUMAN_DENIED',
             latencyMs: null,
           });
-          return { ok: true, status } as const;
+          return { ok: true, status };
         },
         { behavior: 'immediate' },
       );

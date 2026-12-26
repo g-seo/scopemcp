@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GOOGLE_OAUTH,
@@ -6,9 +7,11 @@ import {
   openDatabase,
   schema,
   TokenVault,
+  UpstreamAccessError,
   UpstreamConnector,
   UpstreamIdentityError,
   UpstreamOAuthStateError,
+  UpstreamTransport,
 } from '../src/index.js';
 import {
   DRIVE_READONLY_SCOPE,
@@ -164,6 +167,7 @@ describe.each(['HTTP', 'in-process'] as const)('UpstreamConnector oauth2_gcp (%s
       resource: null,
       mcpEndpoint: google.mcpUrl,
       accountKeyHash: sha256(google.subject),
+      connectionId: expect.stringMatching(/^[0-9a-f]{32}$/),
     });
     const persisted =
       JSON.stringify(credentials) +
@@ -337,6 +341,173 @@ describe.each(['HTTP', 'in-process'] as const)('UpstreamConnector oauth2_gcp (%s
       { token: current.accessToken },
     ]);
     await expect(connector.disconnect('u1', 'gdrive')).resolves.toEqual({ upstreamRevoked: false });
+  });
+
+  describe('transactional account-change and disconnect hooks (D7)', () => {
+    const rulesTable = () =>
+      db.$client.prepare('SELECT count(*) AS n FROM grants').get() as { n: number };
+    beforeEach(() => {
+      db.$client.exec('CREATE TABLE grants (id INTEGER PRIMARY KEY)');
+    });
+    const invalidate = (tx: { run: (query: ReturnType<typeof sql>) => unknown }) => {
+      tx.run(sql`DELETE FROM grants`);
+    };
+    const seedGrant = () => db.$client.exec('INSERT INTO grants DEFAULT VALUES');
+    const complete = async (
+      subject: string,
+      onAccountChanged?: Parameters<UpstreamConnector['complete']>[0]['onAccountChanged'],
+    ) => {
+      google.subject = subject;
+      const callback = await google.authorize((await begin()).authorizationUrl);
+      return connector.complete({
+        userId: 'u1',
+        adapterId: 'gdrive',
+        ...callback,
+        onAccountChanged,
+      });
+    };
+
+    it('runs onAccountChanged only when the account is not proven the same', async () => {
+      const calls: string[] = [];
+      await expect(complete('sub-a', () => calls.push('first'))).resolves.toEqual({
+        accountChanged: true,
+      });
+      seedGrant();
+      await expect(complete('sub-a', () => calls.push('same'))).resolves.toEqual({
+        accountChanged: false,
+      });
+      expect(rulesTable().n).toBe(1);
+      await expect(complete('sub-b', invalidate)).resolves.toEqual({ accountChanged: true });
+      expect(rulesTable().n).toBe(0);
+      expect(calls).toEqual(['first']);
+    });
+
+    it('refuses a completion whose hook fails and keeps the previous credential', async () => {
+      await complete('sub-a');
+      seedGrant();
+      const before = stored();
+      await expect(
+        complete('sub-b', (tx) => {
+          invalidate(tx);
+          throw new Error('blocked');
+        }),
+      ).rejects.toThrow('blocked');
+      expect(stored()).toEqual(before);
+      expect(stored()?.credentials.accountKeyHash).toBe(sha256('sub-a'));
+      expect(rulesTable().n).toBe(1);
+    });
+
+    it('sets a new connection ID on every completion and keeps it on refresh', async () => {
+      await complete('sub-a');
+      const first = stored()?.credentials.connectionId;
+      expect(first).toMatch(/^[0-9a-f]{32}$/);
+      await complete('sub-a');
+      expect(stored()?.credentials.connectionId).toMatch(/^[0-9a-f]{32}$/);
+      expect(stored()?.credentials.connectionId).not.toBe(first);
+    });
+
+    it('refuses a disconnect whose hook fails, without contacting Google', async () => {
+      await complete('sub-a');
+      seedGrant();
+      const before = stored();
+      const revocations = google.counts.revoke;
+      await expect(
+        connector.disconnect('u1', 'gdrive', {
+          onDisconnect: (tx) => {
+            invalidate(tx);
+            throw new Error('blocked');
+          },
+        }),
+      ).rejects.toThrow('blocked');
+      expect(stored()).toEqual(before);
+      expect(rulesTable().n).toBe(1);
+      expect(google.counts.revoke).toBe(revocations);
+    });
+
+    it('lets the disconnect hook keep an unverified or inactive credential local', async () => {
+      await complete('sub-a');
+      const seen: unknown[] = [];
+      await expect(
+        connector.disconnect('u1', 'gdrive', {
+          onDisconnect: (tx, credential) => {
+            seen.push(credential);
+            invalidate(tx);
+            return false;
+          },
+        }),
+      ).resolves.toEqual({ upstreamRevoked: false });
+      expect(seen).toEqual([{ status: 'active', verifiedAccount: true }]);
+      expect(stored()).toBeNull();
+      expect(google.counts.revoke).toBe(0);
+
+      await complete('sub-a');
+      const current = stored()?.credentials;
+      if (!current) throw new Error('Missing credential');
+      const { accountKeyHash: _omit, ...unverified } = current;
+      vault.saveCredentials('u1', 'gdrive', unverified, clock);
+      await connector.disconnect('u1', 'gdrive', {
+        onDisconnect: (_tx, credential) => {
+          seen.push(credential);
+          return undefined;
+        },
+      });
+      expect(seen.at(-1)).toEqual({ status: 'active', verifiedAccount: false });
+      // A hook that does not refuse keeps the existing best-effort revocation.
+      expect(google.counts.revoke).toBe(1);
+      await connector.disconnect('u1', 'gdrive', {
+        onDisconnect: (_tx, credential) => {
+          seen.push(credential);
+          return undefined;
+        },
+      });
+      expect(seen.at(-1)).toBeNull();
+    });
+  });
+
+  describe('account pins (D7)', () => {
+    const transport = () => new UpstreamTransport({ vault, fetch: google.fetch, now });
+    const invoke = (t: UpstreamTransport, pin?: ReturnType<UpstreamTransport['pinAccount']>) =>
+      t.callTool({
+        userId: 'u1',
+        adapterId: 'gdrive',
+        upstreamToolName: 'get_file_metadata',
+        args: { fileId: 'FileId0123456789' },
+        ...(pin && { pin }),
+      });
+
+    beforeEach(() => {
+      google.addFiles({ id: 'FileId0123456789', title: 't', mimeType: 'text/plain' });
+    });
+
+    it('accepts a pinned call only while the same connection stays in place', async () => {
+      await connect();
+      const t = transport();
+      const pin = t.pinAccount('u1', 'gdrive');
+      await expect(invoke(t, pin)).resolves.toHaveProperty('structuredContent');
+      // Reconnecting, even to the same account, refuses the old pin.
+      await connect();
+      expect(stored()?.credentials.accountKeyHash).toBe(pin.accountKeyHash);
+      const calls = google.counts.toolCalls;
+      await expect(invoke(t, pin)).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+      expect(() => pin.assert()).toThrow(UpstreamAccessError);
+      expect(google.counts.toolCalls).toBe(calls);
+      await expect(invoke(t, t.pinAccount('u1', 'gdrive'))).resolves.toBeTruthy();
+    });
+
+    it('refuses foreign, mismatched and fingerprintless pins', async () => {
+      await connect();
+      const t = transport();
+      const foreign = transport().pinAccount('u1', 'gdrive');
+      await expect(invoke(t, foreign)).rejects.toMatchObject({ code: 'TOOL_NOT_ALLOWED' });
+      const current = stored()?.credentials;
+      if (!current) throw new Error('Missing credential');
+      const { accountKeyHash: _omit, ...unverified } = current;
+      vault.saveCredentials('u1', 'gdrive', unverified, clock);
+      expect(() => t.pinAccount('u1', 'gdrive')).toThrow(
+        expect.objectContaining({ code: 'REAUTH_REQUIRED' }),
+      );
+      expect(google.counts.toolCalls).toBe(0);
+    });
   });
 });
 

@@ -106,7 +106,10 @@ it.each(['HTTP', 'in-process'] as const)(
     const expected = {
       gateway: { status: 'ok', version: '0.0.0', mcpUrl: `${BASE}/mcp` },
       auth: { authenticated: true, clientId: client.clientId, scope: 'mcp' },
-      adapters: [{ id: 'notion', displayName: 'Notion', status: 'not_connected' }],
+      adapters: [
+        { id: 'notion', displayName: 'Notion', configured: true, status: 'not_connected' },
+        { id: 'gdrive', displayName: 'Google Drive', configured: false, status: 'not_configured' },
+      ],
       session: { binding: 'anthropic_session', status: 'unbound' },
     };
     const before = await send(call, headers);

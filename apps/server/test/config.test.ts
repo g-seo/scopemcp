@@ -100,3 +100,86 @@ describe('debugProtocol', () => {
     },
   );
 });
+
+describe('google', () => {
+  const pair = {
+    GOOGLE_CLIENT_ID: 'client.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 's3cr3t-value',
+  };
+
+  it.each([{}, { GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '  ' }])(
+    'leaves Google Drive unconfigured for %j',
+    (env) => {
+      const config = loadConfig(env);
+      expect(config.google).toBeUndefined();
+      expect(config).toMatchObject({ host: '127.0.0.1', port: 3000 });
+    },
+  );
+
+  it('reads a complete client with the optional quota project and MCP override', () => {
+    expect(
+      loadConfig({
+        ...pair,
+        GOOGLE_CLIENT_ID: ` ${pair.GOOGLE_CLIENT_ID} `,
+        GOOGLE_CLOUD_PROJECT: 'my-project-123',
+        GDRIVE_MCP_URL: ' http://127.0.0.1:9877/mcp/v1 ',
+      }).google,
+    ).toEqual({
+      clientId: pair.GOOGLE_CLIENT_ID,
+      clientSecret: pair.GOOGLE_CLIENT_SECRET,
+      cloudProject: 'my-project-123',
+      mcpUrl: 'http://127.0.0.1:9877/mcp/v1',
+    });
+    expect(loadConfig({ ...pair, GOOGLE_CLOUD_PROJECT: '123456789012' }).google).toMatchObject({
+      cloudProject: '123456789012',
+    });
+    expect(loadConfig(pair).google).toEqual({
+      clientId: pair.GOOGLE_CLIENT_ID,
+      clientSecret: pair.GOOGLE_CLIENT_SECRET,
+    });
+  });
+
+  it.each([
+    { GOOGLE_CLIENT_ID: pair.GOOGLE_CLIENT_ID },
+    { GOOGLE_CLIENT_SECRET: pair.GOOGLE_CLIENT_SECRET },
+    { GOOGLE_CLIENT_ID: pair.GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET: ' ' },
+  ])('fails fast on a partial client %#', (env) => {
+    expect(() => loadConfig(env)).toThrow(/GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET/);
+    try {
+      loadConfig(env);
+    } catch (error) {
+      expect(String(error)).not.toContain(pair.GOOGLE_CLIENT_SECRET);
+      expect(String(error)).not.toContain(pair.GOOGLE_CLIENT_ID);
+    }
+  });
+
+  it.each([
+    '',
+    ' my-project',
+    'My-Project',
+    'proj',
+    'my_project',
+    'a'.repeat(31),
+    'x\r\nInjected: 1',
+    'p.q-r',
+    '0123',
+  ])('rejects GOOGLE_CLOUD_PROJECT=%j', (GOOGLE_CLOUD_PROJECT) => {
+    expect(() => loadConfig({ ...pair, GOOGLE_CLOUD_PROJECT })).toThrow(/GOOGLE_CLOUD_PROJECT/);
+  });
+
+  it.each([
+    '',
+    'http://drivemcp.example.com/mcp/v1',
+    'ftp://x',
+    'https://user@x/mcp',
+    'https://x/mcp#',
+  ])('rejects GDRIVE_MCP_URL=%j', (GDRIVE_MCP_URL) => {
+    expect(() => loadConfig({ ...pair, GDRIVE_MCP_URL })).toThrow(/GDRIVE_MCP_URL/);
+  });
+
+  it('rejects control characters in the client without echoing it', () => {
+    expect(() => loadConfig({ ...pair, GOOGLE_CLIENT_SECRET: 'abc\ndef' })).toThrow(
+      /invalid characters/,
+    );
+  });
+});
