@@ -12,6 +12,7 @@
     { "path": "packages/adapter-sdk" },
     { "path": "packages/core" },
     { "path": "packages/adapter-notion" },
+    { "path": "packages/adapter-gdrive" },
     { "path": "apps/server" }
   ]
 }
