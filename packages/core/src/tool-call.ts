@@ -17,6 +17,7 @@ import { SessionResolver } from './session-resolver.js';
 import {
   createScopedUpstreamInvoker,
   UpstreamAccessError,
+  type UpstreamAccountPin,
   type UpstreamToolTransport,
 } from './upstream-transport.js';
 
@@ -185,6 +186,7 @@ export async function runAdapterTool({
   sessionRules,
   transport,
   sessionCaps,
+  accountPin,
 }: {
   db: Database;
   now: () => number;
@@ -202,6 +204,11 @@ export async function runAdapterTool({
   sessionRules?: readonly ScopeRule[];
   transport: UpstreamToolTransport;
   sessionCaps: SessionCapabilityBag;
+  /**
+   * Pins every upstream invocation of this call to one account (D7). The pin is checked again
+   * after the adapter finishes, so a mid-call account switch always ends in an opaque DENY.
+   */
+  accountPin?: UpstreamAccountPin;
 }) {
   const started = performance.now();
   const ts = now();
@@ -219,7 +226,13 @@ export async function runAdapterTool({
 
   if (spec && allowedActions.includes(spec.action)) {
     try {
-      const scoped = createScopedUpstreamInvoker({ adapter, userId, allowedActions, transport });
+      const scoped = createScopedUpstreamInvoker({
+        adapter,
+        userId,
+        allowedActions,
+        transport,
+        ...(accountPin === undefined ? {} : { pin: accountPin }),
+      });
       const upstream: typeof scoped = {
         async invoke(name, upstreamArgs) {
           const result = await scoped.invoke(name, upstreamArgs);
@@ -236,6 +249,9 @@ export async function runAdapterTool({
         sessionCaps,
       });
       ({ targetId, reasonCode } = outcome);
+      // An adapter may swallow a failed invocation (for example partial search results), so the
+      // account must still match before any payload or audit evidence is accepted.
+      accountPin?.assert();
       if (outcome.decision === 'ALLOW') {
         try {
           const payload = outcome.sanitizedPayload;

@@ -33,6 +33,9 @@ const ID_TOKEN_SKEW_S = 60;
 export type UpstreamAuthorization =
   { kind: 'oauth21_dcr' } | { kind: 'oauth2_gcp'; clientId: string; clientSecret: string };
 
+/** The synchronous database transaction in which a connector commits a credential change. */
+export type ConnectorTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
+
 export class UpstreamIdentityError extends Error {
   constructor() {
     super('Upstream identity could not be verified');
@@ -345,12 +348,18 @@ export class UpstreamConnector {
     state,
     code,
     iss,
+    onAccountChanged,
   }: {
     userId: string;
     adapterId: string;
     state: string;
     code: string;
     iss?: string;
+    /**
+     * Runs inside the transaction that saves the new credential, only when the account is not
+     * proven to be the same (accountChanged: true). Throwing rolls the whole completion back.
+     */
+    onAccountChanged?: (tx: ConnectorTransaction) => void;
   }): Promise<{ accountChanged: boolean }> {
     const owned = owner(userId, adapterId);
     // Replace the browser's single-use state with a private claim during the token exchange.
@@ -436,6 +445,7 @@ export class UpstreamConnector {
           fingerprint === undefined ||
           previous?.accountKeyHash === undefined ||
           previous.accountKeyHash !== fingerprint;
+        if (accountChanged) onAccountChanged?.(tx);
         return { accountChanged };
       });
     } finally {
@@ -536,17 +546,35 @@ export class UpstreamConnector {
     }
   }
 
-  async disconnect(userId: string, adapterId: string): Promise<{ upstreamRevoked: boolean }> {
+  async disconnect(
+    userId: string,
+    adapterId: string,
+    {
+      onDisconnect,
+    }: {
+      /**
+       * Runs inside the transaction that deletes the credential and pending states, even when
+       * the credential is missing or cannot be decrypted. Throwing rolls the disconnect back.
+       * Returning false skips remote revocation after the local disconnect commits, for example
+       * for a credential that is not active.
+       */
+      onDisconnect?: (
+        tx: ConnectorTransaction,
+        credential: { status: string } | null,
+      ) => boolean | undefined;
+    } = {},
+  ): Promise<{ upstreamRevoked: boolean }> {
     const snapshot = this.db.transaction((tx) => {
-      let credentials = null;
+      let loaded: ReturnType<TokenVault['loadCredentials']> = null;
       try {
-        credentials = this.vault.loadCredentials(userId, adapterId)?.credentials ?? null;
+        loaded = this.vault.loadCredentials(userId, adapterId);
       } catch (error) {
         if (!(error instanceof VaultDecryptionError)) throw error;
       }
       this.vault.deleteCredentials(userId, adapterId);
       tx.delete(states).where(owner(userId, adapterId)).run();
-      return credentials;
+      const revoke = onDisconnect?.(tx, loaded ? { status: loaded.status } : null);
+      return revoke === false ? null : (loaded?.credentials ?? null);
     });
     if (!snapshot?.revocationEndpoint) return { upstreamRevoked: false };
 

@@ -40,6 +40,7 @@ export {
 export { upstreamUrl } from './upstream-http.js';
 export {
   accountKeyHash,
+  type ConnectorTransaction,
   GOOGLE_OAUTH,
   type UpstreamAuthorization,
   UpstreamConnector,
@@ -49,6 +50,7 @@ export {
 export {
   createScopedUpstreamInvoker,
   UpstreamAccessError,
+  type UpstreamAccountPin,
   type UpstreamToolTransport,
   UpstreamTransport,
 } from './upstream-transport.js';
