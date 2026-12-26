@@ -28,7 +28,14 @@ export {
   writeAuditLog,
 } from './tool-call.js';
 export { upstreamUrl } from './upstream-http.js';
-export { UpstreamConnector, UpstreamOAuthStateError } from './upstream-oauth.js';
+export {
+  accountKeyHash,
+  GOOGLE_OAUTH,
+  type UpstreamAuthorization,
+  UpstreamConnector,
+  UpstreamIdentityError,
+  UpstreamOAuthStateError,
+} from './upstream-oauth.js';
 export {
   createScopedUpstreamInvoker,
   UpstreamAccessError,

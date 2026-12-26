@@ -151,6 +151,54 @@ describe('TokenVault', () => {
     expect(() => vault.loadCredentials('u1', 'notion')).toThrow(VaultDecryptionError);
   });
 
+  it('round-trips Google credentials with a null resource and an account fingerprint', () => {
+    const gcp: UpstreamCredentials = {
+      accessToken: 'ya29.PLAINTEXT-gcp',
+      refreshToken: '1//PLAINTEXT-gcp',
+      expiresAt: 999,
+      scope: 'https://www.googleapis.com/auth/drive.readonly openid',
+      mcpEndpoint: 'https://drivemcp.googleapis.com/mcp/v1',
+      resource: null,
+      tokenEndpoint: 'https://oauth2.googleapis.com/token',
+      revocationEndpoint: 'https://oauth2.googleapis.com/revoke',
+      client: {
+        clientId: 'gcp-client',
+        clientSecret: 'gcp-secret',
+        authMethod: 'client_secret_post',
+      },
+      accountKeyHash: 'a'.repeat(64),
+    };
+    vault.saveCredentials('u1', 'gdrive', gcp, 2);
+    expect(vault.loadCredentials('u1', 'gdrive')?.credentials).toEqual(gcp);
+    db.$client.close();
+    db = openDatabase(databasePath);
+    vault = new TokenVault(db, loadVaultKeyring({ databasePath }));
+    expect(vault.loadCredentials('u1', 'gdrive')?.credentials).toEqual(gcp);
+    // Legacy Notion credentials without a fingerprint or revocation endpoint still load.
+    expect(vault.loadCredentials('u1', 'notion')?.credentials).toEqual(credentials);
+    for (const raw of ['ya29.PLAINTEXT-gcp', '1//PLAINTEXT-gcp', 'gcp-secret']) {
+      expect(JSON.stringify(db.select().from(rows).all())).not.toContain(raw);
+    }
+
+    const invalid: Record<string, unknown>[] = [
+      { resource: 42 },
+      { resource: undefined },
+      { accountKeyHash: 'A'.repeat(64) },
+      { accountKeyHash: 'a'.repeat(63) },
+      { accountKeyHash: 'g'.repeat(64) },
+      { accountKeyHash: null },
+      { accountKeyHash: 'google-subject-1' },
+    ];
+    for (const mutation of invalid) {
+      const { keyId, blob } = vault.encrypt('u1', 'gdrive', { ...gcp, ...mutation });
+      db.update(rows)
+        .set({ keyId, encryptedBlob: blob })
+        .where(and(eq(rows.userId, 'u1'), eq(rows.adapterId, 'gdrive')))
+        .run();
+      expect(() => vault.loadCredentials('u1', 'gdrive')).toThrow(VaultDecryptionError);
+    }
+  });
+
   it('rejects modified envelopes and ciphertext copied to another owner or adapter', () => {
     const row = db.select().from(rows).get();
     if (!row) throw new Error('Missing credential');

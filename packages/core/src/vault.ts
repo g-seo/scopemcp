@@ -36,10 +36,13 @@ export interface UpstreamCredentials {
   expiresAt: number | null;
   scope: string | null;
   mcpEndpoint: string;
-  resource: string;
+  /** RFC 8707 resource indicator. Null for upstreams without one, such as Google OAuth 2.0. */
+  resource: string | null;
   tokenEndpoint: string;
   revocationEndpoint?: string | null;
   client: UpstreamClient;
+  /** Opaque sha256(sub) hex fingerprint of the verified upstream account. Never the raw sub. */
+  accountKeyHash?: string;
 }
 
 export function vaultKeyFilePath(databasePath: string): string {
@@ -179,8 +182,10 @@ function isCredentials(value: unknown): value is UpstreamCredentials {
     (c.expiresAt === null || (typeof c.expiresAt === 'number' && Number.isFinite(c.expiresAt))) &&
     isNullableString(c.scope) &&
     typeof c.mcpEndpoint === 'string' &&
-    typeof c.resource === 'string' &&
+    isNullableString(c.resource) &&
     typeof c.tokenEndpoint === 'string' &&
+    (c.accountKeyHash === undefined ||
+      (typeof c.accountKeyHash === 'string' && /^[a-f0-9]{64}$/.test(c.accountKeyHash))) &&
     (c.revocationEndpoint === undefined || isNullableString(c.revocationEndpoint)) &&
     Boolean(
       c.client &&

@@ -67,6 +67,57 @@ export function createScopedUpstreamInvoker({
 }
 
 type LoadedCredentials = NonNullable<ReturnType<TokenVault['loadCredentials']>>;
+type ExtraHeaders = readonly (readonly [name: string, value: string])[];
+
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+const HEADER_VALUE = /^[\x20-\x7E]*$/;
+/** Protocol, auth and framing headers that per-adapter extras must never replace. */
+const PROTECTED_HEADERS = new Set([
+  'authorization',
+  'content-type',
+  'accept',
+  'mcp-protocol-version',
+  'mcp-session-id',
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'cookie',
+  'proxy-authorization',
+]);
+
+/** Validates and copies per-adapter extra MCP headers, such as Google's x-goog-user-project. */
+function validateExtraHeaders(
+  input: Readonly<Record<string, Readonly<Record<string, string>>>>,
+): ReadonlyMap<string, ExtraHeaders> {
+  const result = new Map<string, ExtraHeaders>();
+  if (!input || typeof input !== 'object') throw new Error('Invalid upstream extra headers');
+  for (const [adapterId, headers] of Object.entries(input)) {
+    if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
+      throw new Error('Invalid upstream extra headers');
+    }
+    const seen = new Set<string>();
+    const entries: (readonly [string, string])[] = [];
+    for (const [name, value] of Object.entries(headers)) {
+      const lower = name.toLowerCase();
+      if (
+        typeof value !== 'string' ||
+        !HEADER_NAME.test(name) ||
+        !HEADER_VALUE.test(value) ||
+        value.trim() !== value ||
+        !value ||
+        PROTECTED_HEADERS.has(lower) ||
+        seen.has(lower)
+      ) {
+        throw new Error('Invalid upstream extra header');
+      }
+      seen.add(lower);
+      entries.push(Object.freeze([name, value] as const));
+    }
+    result.set(adapterId, Object.freeze(entries));
+  }
+  return result;
+}
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26'];
 
 async function readEventStream(body: ReadableStream<Uint8Array>, id: number): Promise<unknown> {
@@ -127,6 +178,7 @@ export class UpstreamTransport implements UpstreamToolTransport {
   private readonly now: () => number;
   private readonly refreshSkewMs: number;
   private readonly requestTimeoutMs: number;
+  readonly #extraHeaders: ReadonlyMap<string, ExtraHeaders>;
 
   constructor({
     vault,
@@ -134,13 +186,17 @@ export class UpstreamTransport implements UpstreamToolTransport {
     now = Date.now,
     refreshSkewMs = 60_000,
     requestTimeoutMs = 15_000,
+    extraHeadersByAdapter = {},
   }: {
     vault: TokenVault;
     fetch?: typeof globalThis.fetch;
     now?: () => number;
     refreshSkewMs?: number;
     requestTimeoutMs?: number;
+    /** Extra headers sent only on that adapter's MCP requests, never on OAuth requests. */
+    extraHeadersByAdapter?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   }) {
+    this.#extraHeaders = validateExtraHeaders(extraHeadersByAdapter);
     this.vault = vault;
     this.fetch = fetch;
     this.now = now;
@@ -204,15 +260,16 @@ export class UpstreamTransport implements UpstreamToolTransport {
 
     let response: Response;
     try {
+      const params: Record<string, string> = {
+        grant_type: 'refresh_token',
+        refresh_token: credentials.refreshToken,
+      };
+      if (credentials.resource !== null) params.resource = credentials.resource;
       response = await tokenRequest(
         this.fetch,
         credentials.tokenEndpoint,
         credentials.client,
-        {
-          grant_type: 'refresh_token',
-          refresh_token: credentials.refreshToken,
-          resource: credentials.resource,
-        },
+        params,
         this.requestTimeoutMs,
       );
     } catch {
@@ -255,11 +312,11 @@ export class UpstreamTransport implements UpstreamToolTransport {
     if (expiresAt !== null && expiresAt - this.refreshSkewMs <= this.now()) {
       stored = await this.refresh(userId, adapterId, stored.version);
     }
-    const result = await this.mcpRequest(stored, upstreamToolName, args);
+    const result = await this.mcpRequest(stored, adapterId, upstreamToolName, args);
     if (result !== null) return result.value;
 
     stored = await this.refresh(userId, adapterId, stored.version);
-    const retry = await this.mcpRequest(stored, upstreamToolName, args);
+    const retry = await this.mcpRequest(stored, adapterId, upstreamToolName, args);
     if (retry !== null) return retry.value;
 
     this.vault.markReauthRequired(userId, adapterId, this.now(), stored.version);
@@ -268,14 +325,16 @@ export class UpstreamTransport implements UpstreamToolTransport {
 
   private async mcpRequest(
     { credentials }: LoadedCredentials,
+    adapterId: string,
     name: string,
     args: JsonObject,
   ): Promise<{ value: unknown } | null> {
-    const headers = new Headers({
-      Authorization: `Bearer ${credentials.accessToken}`,
-      Accept: 'application/json, text/event-stream',
-      'Content-Type': 'application/json',
-    });
+    const headers = new Headers(
+      this.#extraHeaders.get(adapterId) as [string, string][] | undefined,
+    );
+    headers.set('Authorization', `Bearer ${credentials.accessToken}`);
+    headers.set('Accept', 'application/json, text/event-stream');
+    headers.set('Content-Type', 'application/json');
     const post = async (message: Record<string, unknown>) => {
       let response: Response;
       try {
