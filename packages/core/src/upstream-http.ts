@@ -49,12 +49,23 @@ export async function tokenRequest(
   });
 }
 
-export async function readTokenResponse(
-  response: Response,
+export type TokenFields = Pick<
+  UpstreamCredentials,
+  'accessToken' | 'refreshToken' | 'scope' | 'expiresAt'
+>;
+
+/** Parses a token endpoint body without interpreting it, so callers can read extra fields. */
+export async function parseTokenJson(response: Response): Promise<Record<string, unknown>> {
+  const data = asRecord(await response.json());
+  if (!data) throw new Error('Invalid upstream token response');
+  return data;
+}
+
+export function normalizeTokenResponse(
+  data: Record<string, unknown> | undefined,
   now: () => number,
   previous?: Pick<UpstreamCredentials, 'refreshToken' | 'scope'>,
-): Promise<Pick<UpstreamCredentials, 'accessToken' | 'refreshToken' | 'scope' | 'expiresAt'>> {
-  const data = asRecord(await response.json());
+): TokenFields {
   if (
     !data ||
     typeof data.access_token !== 'string' ||
@@ -77,4 +88,12 @@ export async function readTokenResponse(
     scope: data.scope ?? previous?.scope ?? null,
     expiresAt: data.expires_in === undefined ? null : now() + data.expires_in * 1000,
   };
+}
+
+export async function readTokenResponse(
+  response: Response,
+  now: () => number,
+  previous?: Pick<UpstreamCredentials, 'refreshToken' | 'scope'>,
+): Promise<TokenFields> {
+  return normalizeTokenResponse(asRecord(await response.json()), now, previous);
 }

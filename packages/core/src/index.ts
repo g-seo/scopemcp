@@ -1,4 +1,13 @@
 export { AdapterRegistry } from './adapter-registry.js';
+export {
+  type CrossServiceGrants,
+  collectCrossServiceGrants,
+  foreignServices,
+  MASKED,
+  maskCrossServiceText,
+  maskCrossServiceValue,
+  normalizeNotionId,
+} from './cross-service-masking.js';
 export { type Database, openDatabase } from './db/client.js';
 export * as schema from './db/schema.js';
 export { isPlainObject, validateSelector } from './selector.js';
@@ -23,12 +32,20 @@ export {
 } from './session-token.js';
 export {
   ACCESS_DENIED_OR_NOT_FOUND,
+  auditTargetId,
   OPAQUE_ERROR,
   runAdapterTool,
   writeAuditLog,
 } from './tool-call.js';
 export { upstreamUrl } from './upstream-http.js';
-export { UpstreamConnector, UpstreamOAuthStateError } from './upstream-oauth.js';
+export {
+  accountKeyHash,
+  GOOGLE_OAUTH,
+  type UpstreamAuthorization,
+  UpstreamConnector,
+  UpstreamIdentityError,
+  UpstreamOAuthStateError,
+} from './upstream-oauth.js';
 export {
   createScopedUpstreamInvoker,
   UpstreamAccessError,
