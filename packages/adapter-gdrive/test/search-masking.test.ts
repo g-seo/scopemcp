@@ -750,6 +750,64 @@ describe('gdrive_read 0-Leak masking', () => {
       },
     );
 
+    it.each([
+      ['an escaped bracket in a full reference', '[Salary forecast][r\\]x]', '[r\\]x]: URL'],
+      [
+        'an escaped bracket in a collapsed reference',
+        '[r\\]x Salary forecast][]',
+        '[r\\]x salary forecast]: URL',
+      ],
+      [
+        'an escaped bracket in a shortcut reference',
+        '[r\\]x Salary forecast]',
+        '[R\\]X Salary forecast]: URL',
+      ],
+      ['an image in a full reference label', '[Salary forecast ![logo](logo.png)][r]', '[r]: URL'],
+      ['a reference after an unclosed inline link', '[a](x [Salary forecast][r]', '[r]: URL'],
+    ])('masks %s and its definition', async (_, link, definition) => {
+      const body = `${link}\n\n${definition.replace('URL', `https://docs.google.com/document/d/${out}/edit`)}`;
+      const { payload, title, serialized } = await readAndSearch(body);
+      const masked = link.startsWith('[a](x ') ? `[a](x ${MASK}` : MASK;
+      expect(payload.text).toBe(`${masked}\n\n${MASK}`);
+      expect(title).toBe(`${masked}\n\n${MASK}`);
+      for (const marker of ['Salary', 'logo', out]) expect(serialized).not.toContain(marker);
+    });
+
+    it.each([
+      `[Salary forecast](https://docs.google.com/document/d/${out}/edit "a\\" ) Confidential")`,
+      `[Salary forecast](https://docs.google.com/document/d/${out}/edit 'a\\' ) Confidential')`,
+      `[Salary forecast](<https://docs.google.com/document/d/${out}/edit\\> ) Confidential> "x")`,
+      `[Salary forecast ![logo](logo.png)](https://docs.google.com/document/d/${out}/edit (Confidential))`,
+      `[Salary forecast ![a](a.png) ![b](b.png)](https://docs.google.com/document/d/${out}/edit "Confidential")`,
+      `![Salary forecast ![logo](logo.png)](https://docs.google.com/document/d/${out}/edit "Confidential")`,
+    ])('masks the inline link %s with its whole label and title', async (input) => {
+      const { payload, title, serialized } = await readAndSearch(input);
+      expect(payload.text).toBe(MASK);
+      expect(title).toBe(MASK);
+      for (const marker of ['Salary', 'logo', 'Confidential', out]) {
+        expect(serialized).not.toContain(marker);
+      }
+    });
+
+    it.each([
+      ['CR', '\r'],
+      ['CRLF', '\r\n'],
+    ])('masks reference definitions separated by %s line endings', async (_, eol) => {
+      const outside = `https://docs.google.com/document/d/${out}/edit`;
+      const body = [
+        '[Salary forecast][r]',
+        '',
+        '[a]: https://example.org',
+        `[r]: ${outside}`,
+        `[b]: ${approved} "Kept"`,
+      ].join(eol);
+      const { payload, title, serialized } = await readAndSearch(body);
+      const expected = [MASK, '', '[a]: https://example.org', MASK, `[b]: ${approved} "Kept"`];
+      expect(payload.text).toBe(expected.join(eol));
+      expect(title).toBe(expected.join(eol));
+      for (const marker of ['Salary', out]) expect(serialized).not.toContain(marker);
+    });
+
     it('masks smuggled and Unicode-dot references in ancestor path titles', async () => {
       const ws = createDriveWorkspace(driveTree());
       ws.update(ID.sub, {
@@ -785,6 +843,18 @@ describe('gdrive_read 0-Leak masking', () => {
     ['many nested brackets', '['.repeat(20000) + ']('.repeat(10000)],
     ['many full references', '[a]['.repeat(10000)],
     ['many container definitions', '> - [a]: x "'.repeat(5000)],
+    ['many unclosed definition titles', '[a]: x "\n'.repeat(5000)],
+    ['many unclosed titles in a closed title', `[z]: x "\n${"[a]: x '\n".repeat(5000)}"`],
+    ['many escaped closers', '[a](x "'.concat('\\" '.repeat(10000))],
+    ['many CR-separated definitions', '[a]: x\r'.repeat(10000)],
+    [
+      'many references to a leaking definition',
+      `${'[a [b][r] '.repeat(5000)}${'[x]'.repeat(5000)}\n\n[r]: https://docs.google.com/document/d/DocOut/edit`,
+    ],
+    [
+      'many nested collapsed references',
+      `${'['.repeat(20000)}${'][]'.repeat(10000)}\n\n[r]: https://docs.google.com/document/d/DocOut/edit`,
+    ],
   ])('masks text with %s in bounded time', (_, input) => {
     const start = performance.now();
     maskDriveText(input, new Set([ID.doc]));

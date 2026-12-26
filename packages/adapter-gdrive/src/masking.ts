@@ -176,15 +176,19 @@ function referenceLabel(label: string): string {
   return label.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
-/** Paragraph bounds: runs of lines that are not blank after removing quote markers. */
+/**
+ * Paragraph bounds: runs of lines that are not blank after removing quote markers. Lines end at
+ * LF, CR or CRLF, as in CommonMark.
+ */
 function paragraphs(text: string) {
   const lineStarts = [0];
-  for (const match of text.matchAll(/\n/g)) lineStarts.push(match.index + 1);
-  const lineEnd = (line: number) => {
-    const next = lineStarts[line + 1];
-    if (next === undefined) return text.length;
-    return text[next - 2] === '\r' ? next - 2 : next - 1;
-  };
+  const lineEnds: number[] = [];
+  for (const match of text.matchAll(/\r\n|\r|\n/g)) {
+    lineEnds.push(match.index);
+    lineStarts.push(match.index + match[0].length);
+  }
+  lineEnds.push(text.length);
+  const lineEnd = (line: number) => lineEnds[line] ?? text.length;
   const blank = lineStarts.map((start, line) => /^[ \t>]*$/.test(text.slice(start, lineEnd(line))));
   const first: number[] = [];
   const last: number[] = [];
@@ -218,16 +222,47 @@ function paragraphs(text: string) {
 }
 
 /**
+ * Finds the next unescaped occurrence of a character. The tables are built once per character, so
+ * repeated lookups stay linear in the text length.
+ */
+function closerFinder(text: string) {
+  let escaped: Uint8Array | null = null;
+  const tables = new Map<string, Int32Array>();
+  return (char: string, from: number): number => {
+    let table = tables.get(char);
+    if (!table) {
+      if (!escaped) {
+        escaped = new Uint8Array(text.length);
+        for (let index = 1; index < text.length; index += 1) {
+          escaped[index] = text[index - 1] === '\\' && !escaped[index - 1] ? 1 : 0;
+        }
+      }
+      table = new Int32Array(text.length + 1);
+      let next = -1;
+      table[text.length] = -1;
+      for (let index = text.length - 1; index >= 0; index -= 1) {
+        if (text[index] === char && !escaped[index]) next = index;
+        table[index] = next;
+      }
+      tables.set(char, table);
+    }
+    return from >= text.length ? -1 : (table[Math.max(0, from)] ?? -1);
+  };
+}
+
+type FindCloser = ReturnType<typeof closerFinder>;
+
+/**
  * The end of an inline link destination and title that starts after '('. Balanced parentheses,
  * escapes, an angle destination and quoted titles only extend it. An unclosed link runs to the
  * end of its paragraph.
  */
-function inlineLinkEnd(text: string, from: number, limit: number): number {
+function inlineLinkEnd(text: string, from: number, limit: number, find: FindCloser): number {
   let depth = 1;
   let index = from;
   while (index < limit && /\s/.test(text[index] ?? '')) index += 1;
   if (text[index] === '<') {
-    const close = text.indexOf('>', index);
+    const close = find('>', index + 1);
     if (close !== -1 && close < limit) index = close + 1;
   }
   while (index < limit) {
@@ -237,7 +272,7 @@ function inlineLinkEnd(text: string, from: number, limit: number): number {
       continue;
     }
     if ((char === '"' || char === "'") && /\s/.test(text[index - 1] ?? '')) {
-      const close = text.indexOf(char, index + 1);
+      const close = find(char, index + 1);
       if (close !== -1 && close < limit) {
         index = close + 1;
         continue;
@@ -262,7 +297,12 @@ const CONTAINER_PREFIX = /^(?:[ \t]*>)*[ \t]*/;
  * The end of a reference definition whose ':' ends at `from`: its destination on the same or the
  * next line, and a title that starts on the destination line or the line after it.
  */
-function definitionEnd(text: string, from: number, bounds: ReturnType<typeof paragraphs>) {
+function definitionEnd(
+  text: string,
+  from: number,
+  bounds: ReturnType<typeof paragraphs>,
+  find: FindCloser,
+) {
   const limit = bounds.end(from);
   const restOfLine = (index: number) => {
     const line = bounds.lineOf(index);
@@ -279,7 +319,7 @@ function definitionEnd(text: string, from: number, bounds: ReturnType<typeof par
     index = start + (CONTAINER_PREFIX.exec(text.slice(start, end))?.[0].length ?? 0);
   }
   if (text[index] === '<') {
-    const close = text.indexOf('>', index);
+    const close = find('>', index + 1);
     index = close !== -1 && close < end ? close + 1 : end;
   } else {
     while (index < end && !/\s/.test(text[index] ?? '')) index += 1;
@@ -294,12 +334,8 @@ function definitionEnd(text: string, from: number, bounds: ReturnType<typeof par
   }
   const opener = text[index];
   if (opener !== '"' && opener !== "'" && opener !== '(') return end;
-  const closer = opener === '(' ? ')' : opener;
-  for (let at = index + 1; at < limit; at += 1) {
-    if (text[at] === '\\') at += 1;
-    else if (text[at] === closer) return bounds.lineEnd(bounds.lineOf(at));
-  }
-  return limit;
+  const close = find(opener === '(' ? ')' : opener, index + 1);
+  return close !== -1 && close < limit ? bounds.lineEnd(bounds.lineOf(close)) : limit;
 }
 
 function closingTags(text: string): number[] {
@@ -318,23 +354,32 @@ export function maskDriveText(text: string, permitted: ReadonlySet<string>): str
     if (end > start && leaks(text.slice(start, end), permitted)) ranges.push([start, end]);
   };
 
-  // Reference definitions. Their labels are collected before any reference is resolved.
+  // Reference definitions. Their labels are collected before any reference is resolved. A
+  // definition that starts inside an earlier one still records its label: it leaks if the earlier
+  // one leaked or if the text it adds beyond the earlier one leaks.
+  const find = closerFinder(text);
   const leakingLabels = new Set<string>();
   let covered = 0;
+  let coveredLeaks = false;
   for (const match of text.matchAll(DEFINITION_START)) {
     const [whole, bracket = '', label = ''] = match;
     const start = match.index + whole.length - bracket.length;
-    if (start < covered) continue;
-    const end = definitionEnd(text, match.index + whole.length, bounds);
-    covered = end;
-    if (leaks(text.slice(start, end), permitted)) {
+    const end = definitionEnd(text, match.index + whole.length, bounds, find);
+    const leaking: boolean =
+      start < covered
+        ? coveredLeaks || (end > covered && leaks(text.slice(covered, end), permitted))
+        : leaks(text.slice(start, end), permitted);
+    coveredLeaks = leaking || (start < covered && coveredLeaks);
+    covered = Math.max(covered, end);
+    if (leaking) {
       leakingLabels.add(referenceLabel(label));
       ranges.push([start, end]);
     }
   }
 
-  // Inline links and full, collapsed and shortcut references. Each ']' closes the nearest open
-  // '[' in its paragraph, as in CommonMark, so nested labels stay inside their link.
+  // Inline links and images. Each ']' closes the nearest open '[' in its paragraph, as in
+  // CommonMark, so nested labels and images stay inside the enclosing link. Openers are never
+  // discarded, so an enclosing link is always inspected whole.
   const openers: number[] = [];
   let paragraphEnd = -1;
   for (let index = 0; index < text.length; index += 1) {
@@ -345,39 +390,71 @@ export function maskDriveText(text: string, permitted: ReadonlySet<string>): str
     const char = text[index];
     if (char === '\\') {
       index += 1;
-      continue;
-    }
-    if (char === '[') {
+    } else if (char === '[') {
       openers.push(index);
-      continue;
-    }
-    if (char !== ']') continue;
-    const opener = openers.pop();
-    if (opener === undefined) continue;
-    const start = text[opener - 1] === '!' ? opener - 1 : opener;
-    const after = text[index + 1];
-    if (after === '(') {
-      const end = inlineLinkEnd(text, index + 2, paragraphEnd);
+    } else if (char === ']') {
+      const opener = openers.pop();
+      if (opener === undefined || text[index + 1] !== '(') continue;
+      const start = text[opener - 1] === '!' ? opener - 1 : opener;
+      const end = inlineLinkEnd(text, index + 2, paragraphEnd, find);
       // The whole link was inspected, so its destination and title are not parsed again.
       if (leaks(text.slice(start, end), permitted)) ranges.push([start, end]);
-      openers.length = 0;
       index = end - 1;
-      continue;
     }
-    const label = text.slice(opener + 1, index);
-    if (after === '[') {
-      const close = text.indexOf(']', index + 2);
-      const reference = close === -1 || close > paragraphEnd ? null : text.slice(index + 2, close);
-      if (reference !== null && reference.length <= 999 && !reference.includes('[')) {
-        if (leakingLabels.has(referenceLabel(reference.trim() ? reference : label))) {
-          ranges.push([start, close + 1]);
-          openers.length = 0;
-          index = close;
-        }
+  }
+
+  // Full, collapsed and shortcut references to a leaking definition. This pass also reads the text
+  // inside inline links, so a reference after an unclosed link is still found.
+  if (leakingLabels.size > 0) {
+    paragraphEnd = -1;
+    for (let index = 0; index < text.length; index += 1) {
+      if (index > paragraphEnd) {
+        openers.length = 0;
+        paragraphEnd = bounds.end(index);
+      }
+      const char = text[index];
+      if (char === '\\') {
+        index += 1;
         continue;
       }
+      if (char === '[') {
+        openers.push(index);
+        continue;
+      }
+      if (char !== ']') continue;
+      const opener = openers.pop();
+      if (opener === undefined) continue;
+      const start = text[opener - 1] === '!' ? opener - 1 : opener;
+      if (text[index + 1] === '[') {
+        // A reference label ends at the next unescaped ']' and cannot contain an unescaped '['.
+        const close = find(']', index + 2);
+        const nested = find('[', index + 2);
+        if (
+          close !== -1 &&
+          close <= paragraphEnd &&
+          close - index <= 1000 &&
+          (nested === -1 || nested > close)
+        ) {
+          const reference = text.slice(index + 2, close);
+          const label = reference.trim()
+            ? reference
+            : index - opener <= 1000
+              ? text.slice(opener + 1, index)
+              : '';
+          if (leakingLabels.has(referenceLabel(label))) {
+            ranges.push([start, close + 1]);
+            index = close;
+          }
+          continue;
+        }
+      }
+      if (
+        index - opener <= 1000 &&
+        leakingLabels.has(referenceLabel(text.slice(opener + 1, index)))
+      ) {
+        ranges.push([start, index + 1]);
+      }
     }
-    if (leakingLabels.has(referenceLabel(label))) ranges.push([start, index + 1]);
   }
 
   // HTML anchors, through their closing tag or to the end of the paragraph.
