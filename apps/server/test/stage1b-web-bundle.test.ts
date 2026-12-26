@@ -79,6 +79,8 @@ it('serves the built UI and JavaScript through the gateway', async () => {
       '/ui/approvals/abc',
       '/ui/audit',
       '/ui/setup',
+      '/ui/login',
+      '/ui/approvals',
     ];
     const index = readFileSync(join(webDist, 'index.html'), 'utf8');
     for (const path of routes) {
@@ -123,9 +125,15 @@ it('validates the slug in createProfile instead of with outside-form input attri
   expect(validation).toBeGreaterThanOrEqual(0);
   expect(request).toBeGreaterThan(validation);
   expect(createProfile.slice(validation, request)).toContain('setError(INVALID_SLUG);');
-  const conflict = between(createProfile, 'if (status === 409) {', '}');
-  expect(conflict).toContain(`'${SLUG_TAKEN}'`);
-  expect(conflict).toContain('setError(');
+  // Drive verification can also return HTTP 409, so only slug_taken shows the slug message.
+  const conflict = between(
+    createProfile,
+    "if (status === 409 && data.error === 'slug_taken') {",
+    '}',
+  );
+  expect(conflict).toContain('setError(SLUG_TAKEN);');
+  expect(createProfile.match(/SLUG_TAKEN/g)).toHaveLength(1);
+  expect(source).toContain(`const SLUG_TAKEN =\n  '${SLUG_TAKEN}';`);
 });
 
 it('shows the revoked-profile hint on the card before the scope editor opens', () => {
