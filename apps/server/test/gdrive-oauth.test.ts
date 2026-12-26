@@ -846,6 +846,92 @@ describe('Google Drive configured (D7)', () => {
       expect(google.toolCalls.slice(mark)).toEqual([]);
     });
 
+    it('reads delivery-time masking grants and adapter availability from one database snapshot', async () => {
+      // The Drive grant is dormant: the stored credential has no verified fingerprint.
+      const current = stored();
+      if (!current) throw new Error('Missing Drive credential');
+      const { accountKeyHash: _omit, ...credentials } = current.credentials;
+      app.upstream.vault.saveCredentials(state.userId, 'gdrive', credentials, now);
+      // A second server process sharing the SQLite file commits a different-account callback
+      // right after delivery read the session's grants, removing the dormant Drive grant and
+      // activating the new account.
+      const second = start(true);
+      const lookupById = SessionResolver.prototype.lookupById;
+      let reads = 0;
+      const spy = vi.spyOn(SessionResolver.prototype, 'lookupById').mockImplementation(function (
+        this: SessionResolver,
+        ...args
+      ) {
+        const session = lookupById.apply(this, args);
+        if (++reads !== 2) return session;
+        const tokens = google.issueTokens('google-subject-switched');
+        second.app.db.transaction((tx) => {
+          invalidateAdapterGrants(tx, state.userId, 'gdrive', now);
+          second.app.upstream.vault.saveCredentials(
+            state.userId,
+            'gdrive',
+            {
+              ...credentials,
+              ...tokens,
+              accountKeyHash: accountKeyHash('google-subject-switched'),
+            },
+            now,
+          );
+        });
+        return session;
+      });
+      const outcome = await call(app, state.token, 'notion_fetch', { id: NOTION_ROOT });
+      spy.mockRestore();
+      second.app.db.$client.close();
+      expect(reads).toBe(2);
+      expect(stored()?.credentials.accountKeyHash).toBe(sha256('google-subject-switched'));
+      expect(rulesOf(app, state.userId).map(({ adapterId }) => adapterId)).toEqual(['notion']);
+      expect(outcome.result.isError).toBe(false);
+      expect(outcome.text).toContain('Linked Drive doc');
+      expect(outcome.text).not.toContain(FOLDER);
+    });
+
+    it('reads scope_status grants and adapter availability from one database snapshot', async () => {
+      const current = stored();
+      if (!current) throw new Error('Missing Drive credential');
+      const { accountKeyHash: _omit, ...credentials } = current.credentials;
+      app.upstream.vault.saveCredentials(state.userId, 'gdrive', credentials, now);
+      // The second process switches accounts right after the session was resolved.
+      const second = start(true);
+      const lookup = SessionResolver.prototype.lookup;
+      const spy = vi.spyOn(SessionResolver.prototype, 'lookup').mockImplementationOnce(function (
+        this: SessionResolver,
+        ...args
+      ) {
+        const session = lookup.apply(this, args);
+        const tokens = google.issueTokens('google-subject-switched');
+        second.app.db.transaction((tx) => {
+          invalidateAdapterGrants(tx, state.userId, 'gdrive', now);
+          second.app.upstream.vault.saveCredentials(
+            state.userId,
+            'gdrive',
+            {
+              ...credentials,
+              ...tokens,
+              accountKeyHash: accountKeyHash('google-subject-switched'),
+            },
+            now,
+          );
+        });
+        return session;
+      });
+      const outcome = await call(app, state.token, 'scope_status');
+      spy.mockRestore();
+      second.app.db.$client.close();
+      expect(rulesOf(app, state.userId).map(({ adapterId }) => adapterId)).toEqual(['notion']);
+      const status = outcome.result.structuredContent as {
+        session: { rules: { adapterId: string }[] };
+      };
+      expect(status.session.rules.map(({ adapterId }) => adapterId)).toEqual(['notion']);
+      expect(outcome.text).not.toContain(FOLDER);
+      expect(outcome.text).not.toContain(DRIVE_LABEL);
+    });
+
     it('fails closed when the account switches away and back during a call', async () => {
       const held = barrier();
       const reached = barrier();

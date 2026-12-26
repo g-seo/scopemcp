@@ -16,7 +16,7 @@ import type { Context, Hono } from 'hono';
 import type { GatewayContext } from './app.js';
 import { createExpansionRequest } from './approvals.js';
 import { issueBindTicket } from './bind.js';
-import { adapterStatuses, availableAdapterIds } from './control-plane.js';
+import { adapterStatuses } from './control-plane.js';
 import { authenticateBearer, profileMetadataUrl, profileResource } from './oauth.js';
 import {
   classifyProtocolVersion,
@@ -150,6 +150,22 @@ function rpcError(code: number, message: string, id: string | number | null = nu
 
 export function registerMcp(app: Hono, ctx: GatewayContext) {
   const sessions = new SessionResolver(ctx.db);
+  /**
+   * Reads the adapter statuses and a session's grants of configured and active adapters from
+   * one database snapshot, so a reconnect or disconnect committed in between (for example by
+   * another process sharing the database) cannot pair a dormant grant with a newly active
+   * account. Dormant rules are excluded from every MCP output and masking grant (D9, D11).
+   */
+  const readGrants = (userId: string, sessionId: string | null) =>
+    ctx.db.transaction(() => {
+      const statuses = adapterStatuses(ctx, userId);
+      const available = new Set(
+        statuses.filter(({ status }) => status === 'active').map(({ id }) => id),
+      );
+      const session = sessionId ? sessions.lookupById(userId, sessionId) : null;
+      const rules = session?.rules.filter((rule) => available.has(rule.adapterId)) ?? [];
+      return { statuses, session, rules };
+    });
   // userId -> (clientId NUL sha256(Mcp-Session-Id)) -> signed session ID, in insertion order.
   // Each user's records are capped independently so one user cannot evict another's.
   const transportSessions = new Map<string, Map<string, string>>();
@@ -484,13 +500,6 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           });
         }
         const { binding, session } = resolved;
-        // Dormant rules of unconfigured or inactive adapters are excluded from every MCP output,
-        // tool call and cross-service masking grant (D9, D11).
-        const statuses = adapterStatuses(ctx, token.userId);
-        const available = new Set(
-          statuses.filter(({ status }) => status === 'active').map(({ id }) => id),
-        );
-        const visibleRules = session?.rules.filter((rule) => available.has(rule.adapterId)) ?? [];
         const rateLimited = () => {
           audit('DENY', 'RATE_LIMITED', session?.id ?? null);
           return respondTool({
@@ -617,11 +626,8 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           const sessionId = session.id;
           /** The session's grants of configured and active adapters, read now. */
           const currentRules = () => {
-            const fresh = sessions.lookupById(token.userId, sessionId);
-            const active = availableAdapterIds(ctx, token.userId);
-            return fresh?.status === 'active'
-              ? fresh.rules.filter((rule) => active.has(rule.adapterId))
-              : [];
+            const grants = readGrants(token.userId, sessionId);
+            return grants.session?.status === 'active' ? grants.rules : [];
           };
           // The grants and the account pin are read from one database snapshot, so a reconnect
           // committed in between (for example by another process sharing the database) cannot
@@ -671,6 +677,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           return respondTool(result);
         }
         audit('ALLOW', 'OK', session?.id ?? null);
+        const { statuses, rules: visibleRules } = readGrants(token.userId, session?.id ?? null);
         const status = {
           gateway: { status: 'ok', version: SERVER_INFO.version, mcpUrl: resource },
           auth: { authenticated: true, clientId: token.clientId, scope: token.scope },
