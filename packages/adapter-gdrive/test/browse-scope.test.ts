@@ -1,6 +1,13 @@
 import { gdriveAdapter } from '@scopemcp/adapter-gdrive';
 import { describe, expect, it } from 'vitest';
-import { createDriveWorkspace, DOC, driveTree, FOLDER, ID } from './support/drive-workspace.js';
+import {
+  createDriveWorkspace,
+  DOC,
+  driveTree,
+  FOLDER,
+  ID,
+  SHORTCUT,
+} from './support/drive-workspace.js';
 
 const browse = (ws: ReturnType<typeof createDriveWorkspace>, url: unknown) =>
   gdriveAdapter.browseScope(ws.invoker(), { url } as { url: string });
@@ -220,6 +227,69 @@ describe('Google Drive scope browsing', () => {
         fileNode(ID.sdRootDoc, 'Root plan'),
       ],
     });
+  });
+
+  it.each([{}, { driveId: true }])(
+    'lists parentless children of a parentless shared drive root that omits its own drive ID (%j)',
+    async (aliases) => {
+      const ws = createDriveWorkspace(driveTree(), { aliases });
+      ws.update(ID.shared, { sharedDrive: undefined });
+      const driveKey = 'driveId' in aliases ? 'driveId' : 'sharedDriveId';
+      ws.extraHits.push(
+        { id: 'OtherDriveDoc', title: 'Other drive', mimeType: DOC, [driveKey]: 'OtherDrive' },
+        { id: 'NoDriveDoc', title: 'No drive', mimeType: DOC },
+        {
+          id: 'OtherParentDoc',
+          title: 'Other parent',
+          mimeType: DOC,
+          parentId: ID.sdSub,
+          [driveKey]: ID.shared,
+        },
+        ws.fileRecord(ID.sdSubDoc),
+        {
+          id: 'TrashedRootDoc',
+          title: 'Trashed',
+          mimeType: DOC,
+          trashed: true,
+          [driveKey]: ID.shared,
+        },
+        {
+          id: 'ShortcutRootDoc',
+          title: 'Link',
+          mimeType: SHORTCUT,
+          shortcutDetails: { targetId: ID.doc },
+          [driveKey]: ID.shared,
+        },
+      );
+      expect(await browse(ws, ID.shared)).toEqual({
+        root: folderNode(ID.shared, 'Team Drive'),
+        children: [
+          folderNode(ID.sdSub, 'Team Sub'),
+          folderNode(ID.sdSibling, 'Team Sibling'),
+          fileNode(ID.sdRootDoc, 'Root plan'),
+        ],
+      });
+    },
+  );
+
+  it('does not give parentless children to a parented folder or one reporting another drive', async () => {
+    const parented = createDriveWorkspace(driveTree());
+    parented.extraHits.push({
+      id: 'Stray',
+      title: 'Stray',
+      mimeType: DOC,
+      sharedDriveId: ID.sdSub,
+    });
+    expect((await browse(parented, ID.sdSub)).children).toEqual([
+      fileNode(ID.sdSubDoc, 'Team plan'),
+    ]);
+
+    const otherDrive = createDriveWorkspace(driveTree());
+    otherDrive.update(ID.shared, { sharedDrive: 'OtherDrive' });
+    expect((await browse(otherDrive, ID.shared)).children).toEqual([
+      folderNode(ID.sdSub, 'Team Sub'),
+      folderNode(ID.sdSibling, 'Team Sibling'),
+    ]);
   });
 
   it('accepts structuredContent and defensive field aliases', async () => {

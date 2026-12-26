@@ -31,8 +31,11 @@ function node(item: DriveItem, hasChildren: boolean): ScopeNode {
 
 async function directChildren(upstream: ScopedUpstreamInvoker, folder: DriveItem) {
   const folderId = folder.id;
-  // Items at a shared drive root may omit parentId, but still carry the shared drive ID.
-  const isSharedRoot = folder.sharedDriveId === folderId;
+  // Items at a shared drive root may omit parentId, but still carry the shared drive ID. Only a
+  // parentless folder that reports no other drive can be that root, even if it omits its own ID.
+  const isSharedRoot =
+    folder.parentId === null &&
+    (folder.sharedDriveId === null || folder.sharedDriveId === folderId);
   const children = new Map<string, ScopeNode>();
   const seenTokens = new Set<string>();
   let pageToken: string | undefined;
