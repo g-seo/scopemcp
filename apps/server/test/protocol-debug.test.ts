@@ -214,14 +214,18 @@ async function issue(client: Client, resource: string | null) {
 async function rpc(
   token: string,
   body: Record<string, unknown>,
-  { path = '/mcp', transportId }: { path?: string; transportId?: string } = {},
+  {
+    path = '/mcp',
+    transportId,
+    headers,
+  }: { path?: string; transportId?: string; headers?: Record<string, string> } = {},
 ) {
   const response = await mcpAt(
     app.fetch,
     path,
     token,
     { jsonrpc: '2.0', id: 'zq-canary-rpc-id', ...body },
-    transportId ? { 'Mcp-Session-Id': transportId } : undefined,
+    { ...headers, ...(transportId ? { 'Mcp-Session-Id': transportId } : {}) },
   );
   return { response, text: await response.text() };
 }
@@ -997,6 +1001,159 @@ describe('debug enabled', () => {
     canaries.push('zq-canary-broken-json');
     expect(parse.status).toBe(400);
     expect(take()).toEqual([rpcEvent({ rpcMethod: null, status: 400, outcome: 'PARSE_ERROR' })]);
+    expectNoLeaks();
+  });
+
+  it('records MCP 2026-07-28 metadata, declared versions and header mismatches', async () => {
+    const client = await confidentialClient('client_secret_basic');
+    const { access_token: token } = await issue(client, null);
+    const VERSION = 'io.modelcontextprotocol/protocolVersion' as const;
+    const CLIENT_INFO = 'io.modelcontextprotocol/clientInfo' as const;
+    const CLIENT_CAPS = 'io.modelcontextprotocol/clientCapabilities' as const;
+    const hostKey = 'zq-canary-2026-openai-session';
+    const standardMeta = {
+      [VERSION]: '2026-07-28',
+      [CLIENT_INFO]: { name: 'zq-canary-client-info-name', version: 'zq-canary-client-info-ver' },
+      [CLIENT_CAPS]: { 'zq-canary-capability-key': { flag: 'zq-canary-capability-value' } },
+      'openai/session': hostKey,
+    };
+    canaries.push(
+      hostKey,
+      'zq-canary-client-info-name',
+      'zq-canary-client-info-ver',
+      'zq-canary-capability-key',
+      'zq-canary-capability-value',
+    );
+    const standard = {
+      metaPresent: true,
+      knownMetaKeys: ['openai/session' as const, VERSION, CLIENT_INFO, CLIENT_CAPS],
+      unknownMetaKeyCount: 0,
+      hostSessionKeyHashes: { 'openai/session': hash(hostKey) },
+      protocolVersion: '2026-07-28',
+    };
+
+    // (1) 2026-07-28 discover, list and call with all standard metadata keys.
+    const discover = await rpc(token, {
+      method: 'server/discover',
+      params: { _meta: standardMeta },
+    });
+    expect(JSON.parse(discover.text).result.resultType).toBe('complete');
+    expect(take()).toEqual([rpcEvent({ rpcMethod: 'server/discover', ...standard })]);
+    const listed = await rpc(token, { method: 'tools/list', params: { _meta: standardMeta } });
+    expect(JSON.parse(listed.text).result.cacheScope).toBe('private');
+    expect(take()).toEqual([rpcEvent({ rpcMethod: 'tools/list', ...standard })]);
+    const called = await rpc(token, toolCall('scope_status', {}, standardMeta));
+    expect(JSON.parse(called.text).result.resultType).toBe('complete');
+    expect(take()).toEqual([
+      rpcEvent({ ...standard, toolName: 'scope_status', sessionTokenPresent: false }),
+    ]);
+    canaries.push('zq-canary-2026-extra-key', 'zq-canary-2026-extra-value');
+    await rpc(token, {
+      method: 'tools/list',
+      params: {
+        _meta: { ...standardMeta, 'zq-canary-2026-extra-key': 'zq-canary-2026-extra-value' },
+      },
+    });
+    expect(take()).toEqual([
+      rpcEvent({ rpcMethod: 'tools/list', ...standard, unknownMetaKeyCount: 1 }),
+    ]);
+    // Non-string client metadata never becomes a host session hash.
+    await rpc(token, {
+      method: 'tools/list',
+      params: { _meta: { [CLIENT_INFO]: 'zq-canary-client-info-string' } },
+    });
+    canaries.push('zq-canary-client-info-string');
+    expect(take()).toEqual([
+      rpcEvent({ rpcMethod: 'tools/list', metaPresent: true, knownMetaKeys: [CLIENT_INFO] }),
+    ]);
+
+    // (2) Header-only and (3) metadata-only declarations.
+    canaries.push('zq-canary-header-version', 'zq-canary-meta-version');
+    for (const [declared, logged] of [
+      ['2026-07-28', '2026-07-28'],
+      ['2025-06-18', '2025-06-18'],
+      ['zq-canary-header-version', 'unknown'],
+    ] as const) {
+      const response = await rpc(token, TOOLS_LIST, {
+        headers: { 'MCP-Protocol-Version': declared },
+      });
+      expect(response.response.status).toBe(200);
+      expect(take()).toEqual([rpcEvent({ rpcMethod: 'tools/list', protocolVersion: logged })]);
+    }
+    for (const [declared, logged] of [
+      ['2026-07-28', '2026-07-28'],
+      ['2025-06-18', '2025-06-18'],
+      ['zq-canary-meta-version', 'unknown'],
+    ] as const) {
+      const response = await rpc(token, {
+        method: 'tools/list',
+        params: { _meta: { [VERSION]: declared } },
+      });
+      expect(response.response.status).toBe(200);
+      expect(take()).toEqual([
+        rpcEvent({
+          rpcMethod: 'tools/list',
+          protocolVersion: logged,
+          metaPresent: true,
+          knownMetaKeys: [VERSION],
+        }),
+      ]);
+    }
+
+    // (4) Undeclared legacy requests omit protocolVersion; initialize logs the negotiated one.
+    await rpc(token, TOOLS_LIST);
+    expect(take()).toEqual([rpcEvent({ rpcMethod: 'tools/list' })]);
+    canaries.push('zq-canary-init-version');
+    const initialize = await rpc(token, {
+      method: 'initialize',
+      params: { protocolVersion: 'zq-canary-init-version' },
+    });
+    const issued = initialize.response.headers.get('Mcp-Session-Id') ?? '';
+    canaries.push(issued);
+    expect(take()).toEqual([
+      rpcEvent({
+        rpcMethod: 'initialize',
+        protocolVersion: '2025-11-25',
+        issuedMcpSessionIdHash: hash(issued),
+      }),
+    ]);
+
+    // (5) Contradictory canary headers.
+    const encodedName = Buffer.from('zq-canary-encoded-name').toString('base64');
+    canaries.push(
+      'zq-canary-method-header',
+      'zq-canary-name-header',
+      'zq-canary-encoded-name',
+      encodedName,
+      'zq-canary-malformed-sentinel',
+      'zq-canary-version-header',
+    );
+    const mismatch = { status: 400, outcome: 'HEADER_MISMATCH' };
+    for (const [headers, extra] of [
+      [{ 'Mcp-Method': 'zq-canary-method-header' }, {}],
+      [{ 'Mcp-Name': 'zq-canary-name-header' }, {}],
+      [{ 'Mcp-Name': `=?base64?${encodedName}?=` }, {}],
+      [{ 'Mcp-Name': '=?base64?zq-canary-malformed-sentinel?=' }, {}],
+      [{ 'MCP-Protocol-Version': 'zq-canary-version-header' }, { protocolVersion: 'unknown' }],
+    ] as const) {
+      const response = await rpc(
+        token,
+        toolCall('scope_status', {}, { [VERSION]: '2026-07-28', 'openai/session': hostKey }),
+        { headers },
+      );
+      expect(response.response.status).toBe(400);
+      expect(JSON.parse(response.text).error.code).toBe(-32020);
+      expect(take()).toEqual([
+        rpcEvent({
+          ...mismatch,
+          protocolVersion: '2026-07-28',
+          metaPresent: true,
+          knownMetaKeys: ['openai/session', VERSION],
+          hostSessionKeyHashes: { 'openai/session': hash(hostKey) },
+          ...extra,
+        }),
+      ]);
+    }
     expectNoLeaks();
   });
 
