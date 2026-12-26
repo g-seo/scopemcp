@@ -196,13 +196,6 @@ function mentionsMaskedService(value: string, services: readonly Service[]): boo
   return services.includes('notion') && NOTION_MENTION.test(text);
 }
 
-const MARKDOWN_LINK =
-  /!?\[((?:[^[\]\\]|\\.|\[(?:[^[\]\\]|\\.){0,512}\]){0,2048})\]\(\s*(<[^>]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
-const MARKDOWN_DEFINITION =
-  /^[ \t]{0,3}\[((?:[^[\]\\\n]|\\.){1,999})\]:[ \t]*(<[^>\n]*>|\S+)[^\n]*$/gm;
-/** Full [text][ref], collapsed [ref][] and shortcut [ref] reference links. */
-const MARKDOWN_REFERENCE =
-  /!?\[((?:[^[\]\\]|\\.){0,999})\](?:[ \t]*\n?[ \t]*\[((?:[^[\]\\]|\\.){0,999})\])?(?![(:])/g;
 // Quoted attribute values may contain '>', so they are matched as a whole. A tag body stops at
 // an unquoted '<' and an anchor label at the next anchor, so overlapping attempts on unclosed
 // markup do not rescan the same text and the scan stays linear. The anchor tag name must end at
@@ -221,13 +214,8 @@ const ATTRIBUTE = /[\s/]([^\s=/>]+)\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)/g;
  * URL; Unicode spaces and punctuation end it.
  */
 const BARE_URL =
-  /(?<![A-Za-z0-9+.-])(?:[a-z][a-z0-9+.-]{0,31}:\/\/|\/\/)?(?:[^\s/?#<>"'`@[\]()|{}^\\]{1,256}@)?(?:[a-z0-9-]+\.)+[a-z]{2,}\.?(?::\d+)?(?:[/?#](?:(?![a-z][a-z0-9+.-]{0,31}:\/\/)[A-Za-z0-9\-._~:/?#@!$&()*+,;=%\p{L}\p{M}\p{N}])*)?/giu;
-const TRAILING = /[.,;:!?)\]}*>]+$/;
-
-/** CommonMark reference labels match case-insensitively with collapsed whitespace. */
-function referenceKey(label: string): string {
-  return label.trim().replace(/\s+/g, ' ').toLowerCase();
-}
+  /(?<![A-Za-z0-9+.-])(?:[a-z][a-z0-9+.-]{0,31}:\/\/|\/\/)?(?:[^\s/?#<>"'`@[\]()|{}^\\]{1,256}@)?(?:[a-z0-9-]+\.)+[a-z]{2,}\.?(?::\d+)?(?:[/?#](?:(?![a-z][a-z0-9+.-]{0,31}:\/\/)[A-Za-z0-9\-._~:/?#@!$&'()*+,;=%\p{L}\p{M}\p{N}])*)?/giu;
+const TRAILING = /[.,;:!?)\]}*>']+$/;
 
 function maskTag(tag: string, services: readonly Service[], grants: CrossServiceGrants): boolean {
   for (const [, , quoted = ''] of tag.matchAll(ATTRIBUTE)) {
@@ -235,6 +223,283 @@ function maskTag(tag: string, services: readonly Service[], grants: CrossService
     if (isDisallowed(value, services, grants)) return true;
   }
   return false;
+}
+
+// --- Markdown (CommonMark) links, images, reference links and definitions ---
+
+/** Upper bounds per destination or title, and for reference labels (CommonMark: 999). */
+const MAX_DESTINATION = 8192;
+const MAX_TITLE = 8192;
+const MAX_LABEL = 999;
+const LABEL_SOURCE = String.raw`(?:[^[\]\\\r\n]|\\[\s\S]|\r?\n(?![ \t]*\r?\n)){1,999}`;
+const TITLE_SOURCE = String.raw`"(?:[^"\\]|\\[\s\S]){0,8192}"|'(?:[^'\\]|\\[\s\S]){0,8192}'|\((?:[^()\\]|\\[\s\S]){0,8192}\)`;
+/**
+ * A link reference definition. The destination may start on the next line, and an optional title
+ * may follow on the same or the next line, but a definition never crosses a blank line.
+ */
+const MARKDOWN_DEFINITION = new RegExp(
+  String.raw`^ {0,3}\[(${LABEL_SOURCE})\]:[ \t]*(?:\r?\n[ \t]*)?(<(?:[^<>\\\r\n]|\\.){0,8192}>|[^\s<][^\s]{0,8191})(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)(?:${TITLE_SOURCE}))?[ \t]*(?=\r?\n|$)`,
+  'gmd',
+);
+
+type Region = { start: number; end: number; mask: boolean };
+interface Construct {
+  start: number;
+  end: number;
+  denied: boolean;
+}
+
+/** CommonMark reference labels match case-insensitively with collapsed whitespace. */
+function referenceKey(label: string): string {
+  return label.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** Removes CommonMark backslash escapes so the destination is judged as a renderer sees it. */
+function unescapeMarkdown(value: string): string {
+  return value.replace(/\\([!-/:-@[-`{-~])/g, '$1');
+}
+
+/** Skips spaces and tabs, and at most one line ending followed by spaces and tabs. */
+function skipSpace(text: string, start: number): number {
+  let k = start;
+  while (text[k] === ' ' || text[k] === '\t') k++;
+  if (text[k] === '\r' && text[k + 1] === '\n') k += 2;
+  else if (text[k] === '\n') k++;
+  else return k;
+  while (text[k] === ' ' || text[k] === '\t') k++;
+  return k;
+}
+
+/**
+ * Parses an inline link suffix '(destination "title")' that starts at `open` (a '(' directly after
+ * the closing bracket). Returns the exact end and destination bounds, or null. `budget` counts
+ * scanned characters so that adversarial input cannot make the scan quadratic.
+ */
+function parseInlineSuffix(
+  text: string,
+  open: number,
+  budget: { left: number },
+): { end: number; destStart: number; destEnd: number; destination: string } | null {
+  let k = skipSpace(text, open + 1);
+  let destStart = k;
+  let destEnd: number;
+  let destination: string;
+  if (text[k] === '<') {
+    let j = k + 1;
+    for (; j < text.length && j - k <= MAX_DESTINATION; j++) {
+      const c = text[j];
+      if (c === '\\') j++;
+      else if (c === '>' || c === '<' || c === '\n' || c === '\r') break;
+    }
+    budget.left -= j - k;
+    if (text[j] !== '>') return null;
+    destStart = k;
+    destEnd = j + 1;
+    destination = text.slice(k + 1, j);
+    k = j + 1;
+  } else {
+    let depth = 0;
+    let j = k;
+    for (; j < text.length && j - k <= MAX_DESTINATION; j++) {
+      const c = text[j] ?? '';
+      if (c === '\\' && j + 1 < text.length) j++;
+      else if (c <= ' ' || c === '\u007f') break;
+      else if (c === '(') depth++;
+      else if (c === ')') {
+        if (depth === 0) break;
+        depth--;
+      }
+    }
+    budget.left -= j - k;
+    if (depth !== 0 || j - k > MAX_DESTINATION) return null;
+    destEnd = j;
+    destination = text.slice(k, j);
+    k = j;
+  }
+  const afterDestination = k;
+  k = skipSpace(text, k);
+  const opener = text[k];
+  if (k > afterDestination && (opener === '"' || opener === "'" || opener === '(')) {
+    const close = opener === '(' ? ')' : opener;
+    let j = k + 1;
+    for (; j < text.length && j - k <= MAX_TITLE; j++) {
+      const c = text[j];
+      if (c === '\\') j++;
+      else if (c === close || (opener === '(' && c === '(')) break;
+    }
+    budget.left -= j - k;
+    if (text[j] !== close) return null;
+    k = skipSpace(text, j + 1);
+  }
+  if (text[k] !== ')') return null;
+  return { end: k + 1, destStart, destEnd, destination };
+}
+
+/** Parses a reference label '[ref]' at `open`; returns its end and raw text, or null. */
+function parseReferenceLabel(
+  text: string,
+  open: number,
+  budget: { left: number },
+): { end: number; label: string } | null {
+  let j = open + 1;
+  for (; j < text.length && j - open <= MAX_LABEL + 1; j++) {
+    const c = text[j];
+    if (c === '\\') j++;
+    else if (c === '[') break;
+    else if (c === ']') break;
+  }
+  budget.left -= j - open;
+  if (text[j] !== ']' || j - open - 1 > MAX_LABEL) return null;
+  return { end: j + 1, label: text.slice(open + 1, j) };
+}
+
+/**
+ * Finds Markdown constructs whose destination names a masked service and decides each one. It
+ * returns ordered, non-overlapping regions: masked regions replace a whole denied construct
+ * (label, destination and title) with MASKED, and kept regions are approved destinations that
+ * the bare-URL pass must not rescan. Everything else is left to the bare-URL pass.
+ *
+ * Brackets are matched with an explicit stack in one pass (no recursion, no fixed nesting
+ * depth). A construct nested in another one makes the outer one denied when either is denied.
+ */
+function markdownRegions(
+  text: string,
+  services: readonly Service[],
+  grants: CrossServiceGrants,
+): Region[] {
+  const disallowed = (destination: string) =>
+    isDisallowed(unescapeMarkdown(destination), services, grants);
+  const regions: Region[] = [];
+  const definitions: Region[] = [];
+  const deniedKeys = new Set<string>();
+  const definedKeys = new Set<string>();
+  for (const match of text.matchAll(MARKDOWN_DEFINITION)) {
+    const [whole, label = '', rawDestination = ''] = match;
+    const start = match.index ?? 0;
+    const destinationIndex = match.indices?.[2]?.[0] ?? start;
+    const destination = rawDestination.replace(/^<([\s\S]*)>$/, '$1');
+    const key = referenceKey(label);
+    if (!key) continue;
+    definedKeys.add(key);
+    const denied = disallowed(destination);
+    if (denied) deniedKeys.add(key);
+    definitions.push(
+      denied
+        ? { start, end: start + whole.length, mask: true }
+        : { start: destinationIndex, end: destinationIndex + rawDestination.length, mask: false },
+    );
+    // The bracket scan skips the whole definition, whatever the decision.
+    regions.push({ start, end: start + whole.length, mask: false });
+  }
+  const skipped = regions.splice(0);
+
+  const budget = { left: 32 * text.length + 65_536 };
+  const openers: { at: number; image: boolean }[] = [];
+  const constructs: Construct[] = [];
+  const keeps: Region[] = [];
+  let skipIndex = 0;
+  let escaped = -1;
+  let exhaustedAt = -1;
+
+  const finish = (start: number, end: number, denied: boolean) => {
+    let nestedDenied = denied;
+    while (constructs.length && (constructs.at(-1)?.start ?? -1) >= start) {
+      nestedDenied = (constructs.pop() as Construct).denied || nestedDenied;
+    }
+    constructs.push({ start, end, denied: nestedDenied });
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const definition = skipped[skipIndex];
+    if (definition && i >= definition.start) {
+      i = definition.end - 1;
+      skipIndex++;
+      continue;
+    }
+    if (budget.left <= 0) {
+      exhaustedAt = i;
+      break;
+    }
+    const c = text[i];
+    if (c === '\\') {
+      escaped = i + 1;
+      i++;
+      continue;
+    }
+    if (c === '[') {
+      openers.push({ at: i, image: i > 0 && text[i - 1] === '!' && escaped !== i - 1 });
+      continue;
+    }
+    if (c !== ']') continue;
+    const opener = openers.pop();
+    if (!opener) continue;
+    const start = opener.image ? opener.at - 1 : opener.at;
+    // Reference keys are at most MAX_LABEL long, so longer labels are never normalized.
+    const labelText = i - opener.at - 1 <= MAX_LABEL ? text.slice(opener.at + 1, i) : null;
+    if (text[i + 1] === '(') {
+      const suffix = parseInlineSuffix(text, i + 1, budget);
+      if (suffix) {
+        const denied = disallowed(suffix.destination);
+        if (!denied) keeps.push({ start: suffix.destStart, end: suffix.destEnd, mask: false });
+        finish(start, suffix.end, denied);
+        i = suffix.end - 1;
+        continue;
+      }
+    }
+    // Full [text][ref] (also with whitespace between) and collapsed [ref][] references.
+    const next = skipSpace(text, i + 1);
+    if (text[next] === '[') {
+      const reference = parseReferenceLabel(text, next, budget);
+      const raw = reference && (reference.label || labelText);
+      if (reference && raw) {
+        const key = referenceKey(raw);
+        if (definedKeys.has(key)) {
+          finish(start, reference.end, deniedKeys.has(key));
+          i = reference.end - 1;
+          continue;
+        }
+      }
+    }
+    // Shortcut [ref] references.
+    if (labelText !== null) {
+      const key = referenceKey(labelText);
+      if (definedKeys.has(key)) finish(start, i + 1, deniedKeys.has(key));
+    }
+  }
+
+  for (const construct of constructs) {
+    if (construct.denied) regions.push({ start: construct.start, end: construct.end, mask: true });
+  }
+  regions.push(...definitions);
+  // Drop approved destinations nested inside a masked construct (one sweep; both are ordered).
+  const masked = regions.filter(({ mask }) => mask).sort((x, y) => x.start - y.start);
+  let m = 0;
+  for (const keep of keeps) {
+    while (m < masked.length && (masked[m]?.end ?? 0) <= keep.start) m++;
+    const cover = masked[m];
+    if (!cover || keep.start < cover.start) regions.push(keep);
+  }
+  regions.sort((x, y) => x.start - y.start);
+  if (exhaustedAt >= 0) {
+    // Fail closed on input too large or adversarial to scan: mask the unscanned rest, starting
+    // at the earliest pending label, when it names a masked service.
+    const from = Math.min(exhaustedAt, openers[0]?.at ?? exhaustedAt);
+    if (mentionsMaskedService(text.slice(from), services)) {
+      const kept = regions.filter(({ end }) => end <= from);
+      kept.push({ start: from, end: text.length, mask: true });
+      return kept;
+    }
+  }
+  return regions;
+}
+
+function maskBareUrls(text: string, services: readonly Service[], grants: CrossServiceGrants) {
+  if (!mentionsMaskedService(text, services)) return text;
+  return text.replace(BARE_URL, (candidate: string) => {
+    const trailing = TRAILING.exec(candidate)?.[0] ?? '';
+    const url = candidate.slice(0, candidate.length - trailing.length);
+    return isDisallowed(url, services, grants) ? `${MASKED}${trailing}` : candidate;
+  });
 }
 
 /** Masks disallowed cross-service references in one string. */
@@ -248,31 +513,17 @@ export function maskCrossServiceText(
     maskTag(` ${attributes}`, services, grants) ? MASKED : anchor,
   );
   output = output.replace(HTML_TAG, (tag) => (maskTag(tag, services, grants) ? MASKED : tag));
-  output = output.replace(MARKDOWN_LINK, (link, _label: string, destination: string) =>
-    isDisallowed(destination.replace(/^<|>$/g, ''), services, grants) ? MASKED : link,
-  );
-  // A reference link takes its destination from a definition elsewhere in the text, so mask
-  // every link that uses a disallowed definition, including its label, then the definition.
-  const deniedReferences = new Set<string>();
-  for (const [, label = '', destination = ''] of output.matchAll(MARKDOWN_DEFINITION)) {
-    if (isDisallowed(destination.replace(/^<|>$/g, ''), services, grants)) {
-      deniedReferences.add(referenceKey(label));
-    }
+  // Markdown decisions apply to exact source spans. Approved destinations are copied verbatim and
+  // never rescanned; all other text, including approved labels and titles, gets the bare-URL pass.
+  let result = '';
+  let position = 0;
+  for (const { start, end, mask } of markdownRegions(output, services, grants)) {
+    if (start < position) continue;
+    result += maskBareUrls(output.slice(position, start), services, grants);
+    result += mask ? MASKED : output.slice(start, end);
+    position = end;
   }
-  if (deniedReferences.size) {
-    output = output.replace(MARKDOWN_REFERENCE, (link, text: string, reference?: string) =>
-      deniedReferences.has(referenceKey(reference ? reference : text)) ? MASKED : link,
-    );
-  }
-  output = output.replace(MARKDOWN_DEFINITION, (line, _label: string, destination: string) =>
-    isDisallowed(destination.replace(/^<|>$/g, ''), services, grants) ? MASKED : line,
-  );
-  output = output.replace(BARE_URL, (candidate: string) => {
-    const trailing = TRAILING.exec(candidate)?.[0] ?? '';
-    const url = candidate.slice(0, candidate.length - trailing.length);
-    return isDisallowed(url, services, grants) ? `${MASKED}${trailing}` : candidate;
-  });
-  return output;
+  return result + maskBareUrls(output.slice(position), services, grants);
 }
 
 /** Masks disallowed cross-service references in every string, key and value of a JSON value. */

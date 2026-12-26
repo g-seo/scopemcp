@@ -612,6 +612,161 @@ describe('runAdapterTool cross-service masking and audit', () => {
     },
   );
 
+  const DIRECTIONS = [
+    [
+      'notion',
+      `https://drive.google.com/file/d/${DRIVE_DENIED}/view`,
+      `https://drive.google.com/file/d/${DRIVE_ALLOWED}/view`,
+    ],
+    [
+      'gdrive',
+      `https://www.notion.so/Secret-${NOTION_DENIED}`,
+      `https://www.notion.so/Roadmap-${NOTION_ALLOWED_COMPACT}`,
+    ],
+  ] as const;
+  const adapterFor = (id: 'notion' | 'gdrive') => (id === 'notion' ? notion : gdrive);
+
+  it.each(DIRECTIONS)(
+    'masks whole inline links with nested labels and escaped titles in %s output',
+    async (id, denied, allowed) => {
+      const adapter = adapterFor(id);
+      const deep = `${'['.repeat(300)}Payroll${']'.repeat(300)}`;
+      for (const link of [
+        `[Payroll [FY [Q1]]](${denied})`,
+        `[${deep}](${denied})`,
+        `[Pay\\]roll \\[FY [Q1]](${denied})`,
+        `![Payroll [chart]](${denied})`,
+        `[Payroll [x]](<${denied}>)`,
+        `[Payroll](${denied} "Q4 \\"Payroll\\" plan")`,
+        `[Payroll](${denied} 'Q4 \\'Payroll\\' plan')`,
+        `[Payroll](${denied} (Q4 \\(Payroll\\) plan))`,
+        `[Payroll](  ${denied}\n  "Q4 \\"Payroll\\" plan"  )`,
+        `[Payroll](${denied}?x=(1))`,
+      ]) {
+        const { text } = await run(adapter, `before ${link} after`);
+        expect(text, link).toBe(`before ${MASKED} after`);
+      }
+      for (const link of [
+        `[Plan [FY [Q1]]](${allowed})`,
+        `[${'['.repeat(300)}Plan${']'.repeat(300)}](${allowed})`,
+        `![Chart](<${allowed}> "T \\"q\\" x")`,
+        `[Plan](${allowed} 'it\\'s')`,
+      ]) {
+        const { text } = await run(adapter, `before ${link} after`);
+        expect(text, link).toBe(`before ${link} after`);
+      }
+      // Recovery after unmatched brackets.
+      expect((await run(adapter, `[[[ open [Payroll](${denied}) tail`)).text).toBe(
+        `[[[ open ${MASKED} tail`,
+      );
+    },
+  );
+
+  it.each(DIRECTIONS)(
+    'masks reference links whose definition destination is on the next line in %s output',
+    async (id, denied, allowed) => {
+      const adapter = adapterFor(id);
+      for (const eol of ['\n', '\r\n']) {
+        const cases: [string, string][] = [
+          [
+            `Intro [Payroll [FY]][r] end${eol}${eol}[r]:${eol}   ${denied}${eol}  "Q4 \\"Payroll\\""${eol}${eol}Outro`,
+            `Intro ${MASKED} end${eol}${eol}${MASKED}${eol}${eol}Outro`,
+          ],
+          [
+            `Intro [Payroll][] end${eol}${eol}  [PAYROLL]:${eol}<${denied}>${eol}Outro`,
+            // The definition's own indentation is part of the masked definition.
+            `Intro ${MASKED} end${eol}${eol}${MASKED}${eol}Outro`,
+          ],
+          [
+            `Intro [Pay   roll] end${eol}${eol}[pay roll]:${eol}\t${denied} 'T'${eol}Outro`,
+            `Intro ${MASKED} end${eol}${eol}${MASKED}${eol}Outro`,
+          ],
+          [
+            `Intro ![Payroll][R] end${eol}${eol}[r]: ${denied}${eol}Outro`,
+            `Intro ${MASKED} end${eol}${eol}${MASKED}${eol}Outro`,
+          ],
+          [
+            `[r]:${eol}${denied}${eol}${eol}Back [Payroll][r] end`,
+            `${MASKED}${eol}${eol}Back ${MASKED} end`,
+          ],
+        ];
+        for (const [input, expected] of cases) {
+          const { text } = await run(adapter, input);
+          expect(text, JSON.stringify(input)).toBe(expected);
+        }
+        const approved = `Keep [Plan [FY]][ok] and [ok]${eol}${eol}[ok]:${eol}  ${allowed}${eol}  "Title"${eol}Next ${denied}`;
+        expect((await run(adapter, approved)).text).toBe(approved.replace(denied, MASKED));
+        // A blank line ends a definition, so the destination is not taken from the paragraph.
+        const broken = `[r]:${eol}${eol}${denied}`;
+        expect((await run(adapter, broken)).text).toBe(`[r]:${eol}${eol}${MASKED}`);
+      }
+    },
+  );
+
+  it('masks bare URLs with apostrophes in paths and queries', async () => {
+    for (const [adapter, input, expected] of [
+      [gdrive, `a https://www.notion.so/Team's-Payroll-${NOTION_DENIED} b`, `a ${MASKED} b`],
+      [
+        gdrive,
+        `a https://www.notion.so/${NOTION_ALLOWED_COMPACT}?q=O'Reilly&p=${NOTION_DENIED} b`,
+        `a ${MASKED} b`,
+      ],
+      [
+        gdrive,
+        `a https://www.notion.so/Team's-Plan-${NOTION_ALLOWED_COMPACT}?q=O'Reilly b`,
+        `a https://www.notion.so/Team's-Plan-${NOTION_ALLOWED_COMPACT}?q=O'Reilly b`,
+      ],
+      [
+        notion,
+        `a https://drive.google.com/file/d/${DRIVE_DENIED}/Team's-Payroll b`,
+        `a ${MASKED} b`,
+      ],
+      [notion, `a https://drive.google.com/open?q=O'Reilly&id=${DRIVE_DENIED} b`, `a ${MASKED} b`],
+      [
+        notion,
+        `a https://drive.google.com/open?q=O'Reilly&id=${DRIVE_ALLOWED} b`,
+        `a https://drive.google.com/open?q=O'Reilly&id=${DRIVE_ALLOWED} b`,
+      ],
+      [
+        notion,
+        `quoted 'https://drive.google.com/file/d/${DRIVE_ALLOWED}/view' here`,
+        `quoted 'https://drive.google.com/file/d/${DRIVE_ALLOWED}/view' here`,
+      ],
+    ] as const) {
+      expect((await run(adapter, input)).text, input).toBe(expected);
+    }
+  });
+
+  it.each(DIRECTIONS)(
+    'keeps approved Markdown links followed by Korean text intact in %s output',
+    async (id, denied, allowed) => {
+      const adapter = adapterFor(id);
+      for (const link of [
+        `[Plan](${allowed})`,
+        `[Plan](<${allowed}>)`,
+        `[Plan](${allowed} "제목")`,
+      ]) {
+        const input = `${link}입니다. 그리고 ${denied}입니다 ${link}다음`;
+        expect((await run(adapter, input)).text, link).toBe(
+          // A bare URL has no delimiter, so adjacent letters belong to it (and are masked with it).
+          `${link}입니다. 그리고 ${MASKED} ${link}다음`,
+        );
+      }
+    },
+  );
+
+  it('fails closed when Markdown scanning exceeds its budget', async () => {
+    const denied = `https://drive.google.com/file/d/${DRIVE_DENIED}`;
+    const deep = `${'['.repeat(20_000)}Payroll${']'.repeat(20_000)}(${denied})`;
+    const unclosed = `[a](${'x'.repeat(100)}`.repeat(10_000);
+    const started = performance.now();
+    expect((await run(notion, `head ${deep} tail`)).text).toBe(`head ${MASKED} tail`);
+    const { text } = await run(notion, `head ${unclosed} [Secret](${denied}) tail`);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(text.startsWith('head [a](')).toBe(true);
+    for (const hidden of [DRIVE_DENIED, 'Secret']) expect(text).not.toContain(hidden);
+  });
+
   it('masks large and adversarial payloads in linear time', async () => {
     const denied = `https://drive.google.com/file/d/${DRIVE_DENIED}`;
     const payload = [
