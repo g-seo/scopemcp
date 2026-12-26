@@ -22,6 +22,9 @@ const SLUG_TAKEN =
 const INVALID_SLUG =
   '슬러그는 영문 소문자, 숫자, 하이픈만 쓸 수 있습니다. 처음과 끝에는 영문 소문자 또는 숫자를 쓰세요.';
 
+const RESOURCE_UNVERIFIED =
+  'Google Drive에서 대상 항목을 확인할 수 없어 승인하지 못했습니다. 휴지통에 있거나 바로가기이거나 접근할 수 없는 항목일 수 있습니다. 요청은 아직 대기 중입니다.';
+
 // Notion IDs are UUIDs. Drive IDs are case-sensitive, and one is identical to a Notion ID.
 const NOTION_ROOT = '11111111-1111-4111-8111-111111111111';
 const NOTION_CHILD = '22222222-2222-4222-8222-222222222222';
@@ -269,6 +272,7 @@ describe('built bundle', () => {
     'Google Drive 주소 또는 ID',
     '/api/bind/browse',
     '/api/sessions/browse',
+    RESOURCE_UNVERIFIED,
   ])('includes %s', (value) => {
     expect(bundle).toContain(value);
   });
@@ -972,5 +976,53 @@ describe('SessionsPage', () => {
     await click(button(section('Signed two'), '이 규칙 철회'));
     expect(callsTo('POST', '/api/sessions/signed-2/rules/r9/revoke')).toHaveLength(1);
     expect(section('Signed two').textContent).toContain('문서 범위가 없습니다.');
+  });
+});
+
+describe('ApprovalsPage', () => {
+  const path = '/api/approvals/req-1';
+
+  async function approveWithConflict(error: string) {
+    serve({
+      [`GET ${path}`]: {
+        body: {
+          id: 'req-1',
+          adapterId: 'gdrive',
+          selector: { resourceId: CASE_A, resourceType: 'file', includeDescendants: false },
+          reason: 'Read a Drive file',
+          session: { id: 'session-1', label: 'Drive session' },
+          status: 'PENDING',
+          csrfNonce: 'nonce-1',
+        },
+      },
+      [`POST ${path}/approve`]: { status: 409, body: { error } },
+    });
+    await mount('/ui/approvals/req-1');
+    await click(button(container, '승인'));
+  }
+
+  it('keeps a Drive request pending with a dedicated message when it cannot be verified', async () => {
+    await approveWithConflict('resource_unverified');
+
+    expect(find(container, '[role="alert"]').textContent).toBe(RESOURCE_UNVERIFIED);
+    expect(find(container, '[role="status"]').textContent).toBe('승인 대기 중');
+    expect(button(container, '승인').disabled).toBe(false);
+    expect(button(container, '거부').disabled).toBe(false);
+    const post = {
+      method: 'POST',
+      path: `${path}/approve`,
+      body: { csrfNonce: 'nonce-1' },
+      csrf: CSRF,
+    };
+    expect(callsTo('POST', post.path)).toEqual([post]);
+    await click(button(container, '승인'));
+    expect(callsTo('POST', post.path)).toEqual([post, post]);
+  });
+
+  it('keeps the existing message for an approval that is already closed', async () => {
+    await approveWithConflict('approval_closed');
+    expect(find(container, '[role="alert"]').textContent).toBe(
+      '이미 처리되었거나 대화가 비활성 상태입니다.',
+    );
   });
 });
