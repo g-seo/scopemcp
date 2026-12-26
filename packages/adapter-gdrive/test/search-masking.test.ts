@@ -368,7 +368,8 @@ describe('gdrive_read 0-Leak masking', () => {
       `Open ${MASK}`,
       `Bare ${MASK} and ${MASK}`,
       `Encoded ${MASK}`,
-      `Bare encoded https://www.google.com/url?q=https%3A%2F%2F${MASK}`,
+      // The redirect URL leads to the outside document, so the whole URL is masked.
+      `Bare encoded ${MASK}`,
       `Case ${MASK}`,
       `Unparsed ${MASK} ${MASK}`,
       `Kept [Projects](https://drive.google.com/drive/folders/${ID.allowed}) and https://docs.google.com/document/d/${ID.subDoc}/edit.`,
@@ -472,6 +473,87 @@ describe('gdrive_read 0-Leak masking', () => {
       `[keep]: https://docs.google.com/document/d/${ID.doc}/edit`,
     ]);
     expectNoSecrets(payload);
+  });
+
+  describe('with percent signs and encoded destinations', () => {
+    const rules = [scopeRule(ID.doc, false, 'file')];
+    const out = ID.outsideDoc;
+    const approved = `https://docs.google.com/document/d/${ID.doc}/edit`;
+
+    async function readAndSearch(input: string) {
+      const ws = createDriveWorkspace(driveTree());
+      ws.update(ID.doc, { body: input, title: input });
+      const payload = await readText(ws, rules, ID.doc);
+      const list = await results(ws, rules, 'forecast');
+      expect(list).toHaveLength(1);
+      expect(list[0]).toMatchObject({ id: ID.doc });
+      return {
+        payload,
+        title: list[0]?.title as string,
+        serialized: JSON.stringify([payload, list]),
+      };
+    }
+
+    it.each([
+      `[Salary forecast 5%](https://docs%2Egoogle.com/spreadsheets/d/${out}/edit)`,
+      `<a href="https://docs%2Egoogle.com/spreadsheets/d/${out}/edit">Salary forecast 5%</a>`,
+      `[Salary forecast %ZZ](https://docs.google.com%2Fspreadsheets%2Fd%2F${out}%2Fedit)`,
+      `[Salary forecast %FF](https://docs%2Egoogle.com/spreadsheets/d/${out}/edit)`,
+      `<a title="100%" href="https://docs%2Egoogle%2Ecom/spreadsheets/d/${out}">Salary forecast</a>`,
+      `<a title="5%" href="${approved}">Salary forecast https%3A%2F%2Fdocs%2Egoogle.com%2Fspreadsheets%2Fd%2F${out}</a>`,
+      `[Salary forecast 5% https%3A%2F%2Fdocs%2Egoogle.com%2Fspreadsheets%2Fd%2F${out}](${approved})`,
+      `[Salary forecast 5%](${approved}?next=https%3A%2F%2Fdocs%252Egoogle.com%2Fspreadsheets%2Fd%2F${out})`,
+      `[Salary forecast 5%](${approved},https://docs%2Egoogle.com/spreadsheets/d/${out})`,
+      `[Salary forecast 5%](https://d%6Fcs.google.com/spreadsheets/d/${out}/edit)`,
+      `[Salary forecast](https://docs%2525252Egoogle.com/spreadsheets/d/${out}/edit)`,
+    ])('masks %s whole in gdrive_read and gdrive_search', async (input) => {
+      const { payload, title, serialized } = await readAndSearch(input);
+      expect(payload.text).toBe(MASK);
+      expect(payload.title).toBe(MASK);
+      expect(title).toBe(MASK);
+      expectNoSecrets(payload);
+      for (const marker of ['Salary', out, 'spreadsheets', '%2E', '%6F', '%25']) {
+        expect(serialized).not.toContain(marker);
+      }
+    });
+
+    it.each([
+      `forecast https://docs%2Egoogle%2Ecom/spreadsheets/d/${out}/edit`,
+      `forecast 5% docs%2Egoogle.com/spreadsheets/d/${out}`,
+      `forecast https://d%6Fcs.google.com/spreadsheets/d/${out}/edit.`,
+      `forecast %ZZ https%3A%2F%2Fdrive%2Egoogle.com%2Ffile%2Fd%2F${out}`,
+    ])('masks the bare URL in %s', async (input) => {
+      const { payload, title, serialized } = await readAndSearch(input);
+      const expected = `${input.slice(0, input.lastIndexOf(' '))} ${MASK}`;
+      expect(payload.text).toBe(expected);
+      expect(title).toBe(expected);
+      expect(serialized).not.toContain(out);
+    });
+
+    it.each([
+      `[Plan forecast 5%](${approved})`,
+      `[Budget forecast 5%](https://example.com/a%20b?q=%ZZ)`,
+      `<a title="100%" href="https://example.com/x">forecast 5%</a>`,
+      `forecast 5% https://example.com/q?x=%ZZ&y=%C3%A9`,
+      `forecast 5% https://docs%2Egoogle.com/document/d/${ID.doc}/edit`,
+      `<a title="5%" href="https://docs.google.com/document/d/${ID.doc}%2Fedit">forecast</a>`,
+    ])('keeps %s byte-for-byte', async (input) => {
+      const { payload, title } = await readAndSearch(input);
+      expect(payload.text).toBe(input);
+      expect(payload.title).toBe(input);
+      expect(title).toBe(input);
+    });
+
+    it('masks an encoded outside link in an ancestor title of the returned path', async () => {
+      const ws = createDriveWorkspace(driveTree());
+      ws.update(ID.sub, {
+        title: `Research [Salary 5%](https://docs%2Egoogle.com/spreadsheets/d/${out})`,
+      });
+      const payload = await readText(ws, [scopeRule(ID.allowed)], ID.subDoc);
+      expect(payload.path).toBe(`Projects / Research ${MASK}`);
+      expectNoSecrets(payload);
+      expect(JSON.stringify(payload)).not.toContain('Salary');
+    });
   });
 
   it('keeps references to IDs that the session approved directly', () => {

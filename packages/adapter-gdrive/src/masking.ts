@@ -3,9 +3,8 @@ import type { DriveRule, MembershipProof } from './membership.js';
 
 export const MASK = '[masked]';
 
-// Absolute or scheme-less Drive, Docs, Sheets and Slides URLs, including percent-encoded ones.
-const DRIVE_URL =
-  /(?:https?:(?:\/\/|%2F%2F))?(?:[a-z0-9-]+\.)*(?:drive|docs|sheets|slides)\.google\.com\b(?::\d+)?(?:(?:[/?#]|%2F|%3F|%23)[^\s<>"'()[\]{}]*)?/gi;
+// A run of URL characters. Every run is checked for Drive references in any percent encoding.
+const URL_TOKEN = /[^\s<>"'()[\]{}]+/g;
 const MARKDOWN_LINK =
   /!?\[(?:\\.|[^[\]\\]|\[(?:\\.|[^\]\\])*\])*\]\(\s*(?:<([^>\r\n]+)>|([^\s)]+))(?:\s+["'][^\r\n]*?["'])?\s*\)/g;
 // One Drive host occurrence. Several can hide in one URL, joined or nested in its query.
@@ -19,18 +18,30 @@ const SHORTCUT_REFERENCE = new RegExp(String.raw`!?\[(${LABEL})\](?![(\[:])`, 'g
 const HTML_ANCHOR = /<a\b([^>]*?)>[\s\S]*?<\/a\s*>/gi;
 const ANGLE_LINK = /<((?:[a-z][a-z0-9+.-]*:)?[^\s<>]+)>/gi;
 
-function decoded(text: string): string {
-  let current = text.replaceAll('&amp;', '&');
-  for (let round = 0; round < 3; round += 1) {
-    try {
-      const next = decodeURIComponent(current);
-      if (next === current) break;
-      current = next;
-    } catch {
-      break;
-    }
+const ASCII_ESCAPE = /%([0-7][0-9a-f])/gi;
+const MAX_DECODE_ROUNDS = 3;
+
+/** One decoding round. A malformed escape, such as a literal '5%', does not stop the others. */
+function decodeRound(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text.replace(ASCII_ESCAPE, (_, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
   }
-  return current;
+}
+
+/** Decodes up to three levels. Returns null if ASCII escapes remain after the last level. */
+function decoded(text: string): string | null {
+  let current = text.replaceAll('&amp;', '&');
+  for (let round = 0; round < MAX_DECODE_ROUNDS; round += 1) {
+    const next = decodeRound(current);
+    if (next === current) return current;
+    current = next;
+  }
+  // Deeper encoding could still hide a Drive reference, so treat it as unverifiable.
+  return /%[0-7][0-9a-f]/i.test(current) ? null : current;
 }
 
 /** The exact ID of one Drive URL match, or null if it cannot be parsed to a concrete ID. */
@@ -46,6 +57,7 @@ function linkedId(match: string): string | null {
 /** True when the text holds a Drive URL whose exact ID is not permitted, or cannot be parsed. */
 function leaks(text: string, permitted: ReadonlySet<string>): boolean {
   const plain = decoded(text);
+  if (plain === null) return true;
   const starts = [...plain.matchAll(DRIVE_HOST)].map(({ index }) => index);
   // Check each host occurrence up to the next one, so an approved URL cannot carry another.
   return starts.some((start, position) => {
@@ -84,7 +96,7 @@ export function maskDriveText(text: string, permitted: ReadonlySet<string>): str
       leaks(angled ?? url ?? '', permitted) ? MASK : definition,
     )
     .replace(ANGLE_LINK, (link, url: string) => (leaks(url, permitted) ? MASK : link))
-    .replace(DRIVE_URL, (url) => (leaks(url, permitted) ? MASK : url));
+    .replace(URL_TOKEN, (token) => (leaks(token, permitted) ? MASK : token));
 }
 
 /** IDs that a response may reference: the approved boundaries and the verified chain. */
