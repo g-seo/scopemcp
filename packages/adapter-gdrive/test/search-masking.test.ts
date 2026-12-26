@@ -407,6 +407,37 @@ describe('gdrive_read 0-Leak masking', () => {
     expect(maskDriveText(both, new Set([ID.doc, ID.allowed]))).toBe(both);
   });
 
+  it.each([
+    ['an HTML anchor', (u: string) => `<a href="${u}">Salary LABEL-SECRET\n[ref]: ${u}</a>`],
+    ['an inline link', (u: string) => `[Salary LABEL-SECRET\n[ref]: ${u}](${u})`],
+    [
+      'an approved HTML anchor',
+      (u: string) =>
+        `<a href="https://docs.google.com/document/d/${ID.doc}/edit">Salary LABEL-SECRET\n[ref]: <${u}></a>`,
+    ],
+    [
+      'an approved inline link',
+      (u: string) =>
+        `[Salary LABEL-SECRET\n[ref]: ${u}](https://docs.google.com/document/d/${ID.doc}/edit)`,
+    ],
+    [
+      'an approved inline link label',
+      (u: string) =>
+        `[Salary LABEL-SECRET ${u}](https://docs.google.com/document/d/${ID.doc}/edit)`,
+    ],
+  ])('masks a definition-like line inside %s together with its link label', async (_, build) => {
+    const outside = `https://docs.google.com/spreadsheets/d/${ID.outsideDoc}/edit`;
+    const ws = createDriveWorkspace(driveTree());
+    ws.update(ID.doc, { body: build(outside), title: `Plan ${build(outside)}` });
+    const payload = await readText(ws, [scopeRule(ID.allowed)], ID.doc);
+    expect(payload.text).toBe(MASK);
+    expect(payload.title).toBe(`Plan ${MASK}`);
+    const list = await results(ws, [scopeRule(ID.allowed)], 'plan');
+    expect(list[0]).toMatchObject({ id: ID.doc, title: `Plan ${MASK}` });
+    expectNoSecrets([payload, list]);
+    expect(JSON.stringify([payload, list])).not.toContain('Salary');
+  });
+
   it('masks reference-style Markdown links with their labels', async () => {
     const outside = `https://docs.google.com/spreadsheets/d/${ID.outsideDoc}/edit`;
     const body = [

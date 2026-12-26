@@ -59,39 +59,29 @@ function referenceLabel(label: string): string {
   return label.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
-function hrefOf(attributes: string): string {
-  return (
-    /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attributes)?.slice(1).join('') ?? ''
-  );
-}
-
 /**
  * Masks every Drive, Docs, Sheets and Slides reference whose exact ID is outside `permitted`.
  * Links are masked with their labels. Unrelated links and permitted references are kept.
  */
 export function maskDriveText(text: string, permitted: ReadonlySet<string>): string {
-  // Reference-style links keep their label away from the URL, so mask both by label.
+  // Reference-style links keep their label away from the URL, so collect leaking labels first.
   const leakingLabels = new Set<string>();
-  const withoutDefinitions = text.replace(
-    REFERENCE_DEFINITION,
-    (definition, label: string, angled: string | undefined, url: string | undefined) => {
-      if (!leaks(angled ?? url ?? '', permitted)) return definition;
-      leakingLabels.add(referenceLabel(label));
-      return MASK;
-    },
-  );
-  return withoutDefinitions
+  for (const [, label = '', angled, url] of text.matchAll(REFERENCE_DEFINITION)) {
+    if (leaks(angled ?? url ?? '', permitted)) leakingLabels.add(referenceLabel(label));
+  }
+  // Mask links that can span lines before definitions, whose line replacement could otherwise
+  // remove their closing syntax. A link is masked whole when its label or target leaks.
+  return text
+    .replace(MARKDOWN_LINK, (link) => (leaks(link, permitted) ? MASK : link))
+    .replace(HTML_ANCHOR, (link) => (leaks(link, permitted) ? MASK : link))
     .replace(REFERENCE_LINK, (link, label: string, reference: string) =>
       leakingLabels.has(referenceLabel(reference || label)) ? MASK : link,
     )
     .replace(SHORTCUT_REFERENCE, (link, label: string) =>
       leakingLabels.has(referenceLabel(label)) ? MASK : link,
     )
-    .replace(MARKDOWN_LINK, (link, angled: string | undefined, url: string | undefined) =>
-      leaks(angled ?? url ?? '', permitted) ? MASK : link,
-    )
-    .replace(HTML_ANCHOR, (link, attributes: string) =>
-      leaks(hrefOf(attributes), permitted) || leaks(link, permitted) ? MASK : link,
+    .replace(REFERENCE_DEFINITION, (definition, _label, angled?: string, url?: string) =>
+      leaks(angled ?? url ?? '', permitted) ? MASK : definition,
     )
     .replace(ANGLE_LINK, (link, url: string) => (leaks(url, permitted) ? MASK : link))
     .replace(DRIVE_URL, (url) => (leaks(url, permitted) ? MASK : url));
