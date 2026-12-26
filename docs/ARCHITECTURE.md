@@ -1,6 +1,6 @@
-# ScopeMCP — 아키텍처 설계서 (Architecture Design v2.0)
+# ScopeMCP — 아키텍처 설계서 (Architecture Design v2.1)
 
-- **버전**: v2.0 (Stage 1b `Claude와 ChatGPT × Notion`, 프로파일 URL 및 서명 세션 지원)
+- **버전**: v2.1 (Stage 2 `Claude와 ChatGPT × Notion·Google Drive`, 혼합 세션·개인 GCP OAuth·휴면 권한·서비스 간 링크 마스킹 지원)
 - **기반 근거**: `[oss] ScopeMCP` 기획서, 7대 기술 검증, 라이브 Claude.ai & `mcp.notion.com` 스파이크 A·B·C _(원자료는 실제 워크스페이스 식별자를 포함해 저장소에 공개하지 않는다)_
 
 ---
@@ -33,7 +33,7 @@
 flowchart LR
     subgraph Client["AI 클라이언트 (단독 진입점 운영)"]
         Claude["Claude.ai / Claude Desktop"]
-        ChatGPT["ChatGPT (1b단계)"]
+        ChatGPT["ChatGPT"]
     end
 
     subgraph Edge["공인 HTTPS 진입점 (Port 443)"]
@@ -48,7 +48,7 @@ flowchart LR
         Transport["Core Upstream Transport\n(Allowlist Enforcer + Single-Flight Vault)"]
         subgraph Adapters["Pluggable ScopeAdapters (JSON Hooks)"]
             AN["adapter-notion"]
-            AD["adapter-gdrive (2단계)"]
+            AD["adapter-gdrive"]
             AX["future adapters (...)"]
         end
         DB[("SQLite (WAL) via Drizzle ORM")]
@@ -60,7 +60,7 @@ flowchart LR
     end
 
     Claude -->|HTTPS + OAuth 2.1 + _meta| Tunnel
-    ChatGPT -.->|HTTPS + OAuth 2.1| Tunnel
+    ChatGPT -->|HTTPS + OAuth 2.1 + _meta| Tunnel
     Tunnel --> OAuth
     Tunnel --> MCP
     Tunnel --> WebUI
@@ -74,7 +74,9 @@ flowchart LR
     Transport --> DB
 
     Transport -->|HTTPS Bearer| NotionMCP
-    Transport -.->|HTTPS Bearer| DriveMCP
+    Transport -->|HTTPS Bearer + x-goog-user-project| DriveMCP
+    GoogleOAuth["Google OAuth 2.0\n(개인 GCP OAuth 클라이언트)"]
+    Transport -->|OIDC + drive.readonly| GoogleOAuth
 ```
 
 ---
@@ -171,13 +173,14 @@ export type AdapterToolOutcome =
   | (OutcomeBase & { decision: 'DENY'; sanitizedPayload?: never });
 ```
 
-### Core가 어댑터 바깥에서 강제하는 5대 불변 보안 규칙
+### Core가 어댑터 바깥에서 강제하는 6대 불변 보안 규칙
 
 1. **Tool Allowlist & Action Gate**: `manifest.exposedTools`에 없거나 `rule.actions`에 포함되지 않은 `action`(`write`) 호출은 어댑터 진입 전 Core가 즉시 차단.
 2. **Upstream Transport Gate**: `ScopedUpstreamInvoker.invoke(name, args)`는 `manifest.upstreamAllowlist`에 등록되고 현재 허용된 `action`에 부합하는 업스트림 도구명만 통과. _(원시 토큰은 Core Vault 내부에서만 주입)_
 3. **Zero-Cache Live Enforcement**: Core는 본문·판정 결과를 캐시하지 않으며 매 호출마다 어댑터의 실시간 검증을 실행.
 4. **Opaque Error Normalization**: `decision === 'DENY'`이거나 업스트림 오류 발생 시 Core가 일괄적으로 단일 불투명 오류(`ACCESS_DENIED_OR_NOT_FOUND`)로 변환해 존재 오라클과 업스트림 메타데이터(`integration_id`, `request_id`, `spaceId`)를 원천 제거.
-5. **Metadata-Only Audit Logging**: Core가 모든 `ALLOW`/`DENY`/`PENDING`/`APPROVED`/`REVOKED` 이벤트를 `audit_logs`에 자동 기록(원문·제목·스니펫·토큰 배제).
+5. **Metadata-Only Audit Logging**: Core가 모든 `ALLOW`/`DENY`/`PENDING`/`APPROVED`/`REVOKED` 이벤트를 `audit_logs`에 자동 기록(원문·제목·스니펫·토큰 배제). `target_id`는 출처가 증명된 값만 그대로 저장한다. UUID(Notion)는 그대로, 검색처럼 대상이 없으면 `NULL`로 저장한다. UUID가 아닌 Drive ID는 같은 호출에서 업스트림 응답이 그 ID를 명시한 `ALLOW`와 라이브 `get_file_metadata`로 확인된 `REVOKED`에서만 그대로 저장한다. 이때도 10자 미만이거나 토큰 형식(`root`, `scp_`, `smcp_*`, `ya29`, `1//`, JWT, base64url JSON, 긴 16진수)이면 저장하지 않는다. 그 밖의 `DENY`·`PENDING`·`APPROVED`·검증 불가 대상은 `<adapterId>:sha256:<16hex>`로 저장한다.
+6. **Cross-Service Masking**: 혼합 세션에서 Core(`runAdapterTool`)가 어댑터 출력 속 다른 서비스 링크(Notion 본문의 Drive 링크, Drive 본문의 Notion 링크)를 검사한다. 세션이 그 정확한 리소스를 명시적으로 허용한 경우에만 남기고, 나머지는 라벨까지 `[masked]`로 치환한다. 각 어댑터에는 자기 규칙만 전달하고, 마스킹 허용 목록은 응답 전달 시점에 설정·활성 상태 어댑터의 규칙으로만 다시 읽는다.
 
 ---
 
@@ -195,7 +198,8 @@ export type AdapterToolOutcome =
 - **Stateless MCP 핸들러**:
   - `server/discover` 정식 구현 + `initialize` 호환 지원.
   - 서버 재시작 후 이전 `Mcp-Session-Id`로 `tools/call`이 들어와도 OAuth Bearer와 세션 바인딩이 유효하면 정상 처리(404 미반환).
-  - `tools/list`는 공통 도구 3종(`scope_setup`, `scope_status`, `scope_request_expansion`) + **사용자가 연동·활성화한 어댑터의 `exposedTools`**만 동적 반환.
+  - `tools/list`는 공통 도구 3종(`scope_setup`, `scope_status`, `scope_request_expansion`) + **서버에 설정되고 사용자가 연동·활성화한 어댑터의 `exposedTools`**만 동적 반환한다. 활성 어댑터가 하나도 없으면 `scope_status`만 노출한다.
+  - `scope_request_expansion`의 입력 스키마는 `anyOf`/`oneOf` 없는 평면 스키마(`adapterId` enum + 통합 `selector` + `reason`)이며, 활성 어댑터 조합에 따라 `adapterId` enum과 `resourceType`·`resourceId` 패턴을 동적으로 만든다. 어댑터별 selector 검증은 서버가 다시 수행한다.
 
 ### 4.2 Session Resolution Layer (`SessionResolver`)
 
@@ -224,9 +228,9 @@ export type AdapterToolOutcome =
 - **다중 루트 검색 (`notion_search`)**: 중복 하위 루트 축약 + 동시성 풀(max 4) + `page_url` 푸시다운 + 철회 루트(`validation_error`) 격리 + 로컬 재랭킹.
 - **0-Leak 마스킹**: `<content>` 한정 자식 마스킹(`includeDescendants=false`), 멀티라인 `<synced-block-reference>`·`<mention>`·Markdown 링크·**프로토콜 없는 베어 URL(`app.notion.com/p/...`)**·`"path"`/`<ancestor-path>` 루트 경계 절단·`<parent-data-source-schema>`·`database_preview.rows` 전수 정제.
 
-### 4.4 `adapter-gdrive` 확장 설계 (Stage 2)
+### 4.4 `adapter-gdrive` (Stage 2)
 
-- 패키지 `@scopemcp/adapter-gdrive`, 어댑터 ID `gdrive`, `authSpec` `oauth2_gcp`(`drive.readonly`, `openid`). 게이트웨이 등록·OAuth·바인딩 UI는 후속 이슈에서 연결한다.
+- 패키지 `@scopemcp/adapter-gdrive`, 어댑터 ID `gdrive`, `authSpec` `oauth2_gcp`(`drive.readonly`, `openid`). 게이트웨이(`apps/server`)에 Notion 어댑터와 함께 등록되며, 연결·바인딩·승인은 4.5의 게이트웨이 통합 규칙을 따른다.
 - `drivemcp.googleapis.com/mcp/v1` 대상 읽기 전용 3개 도구(`get_file_metadata`, `read_file_content`, `search_files`)만 선언한다. 노출 도구는 `gdrive_search`, `gdrive_read` 2개이며 `includeComments` 인자는 노출하지 않는다.
 - 규칙 Selector: `resourceId`(대소문자 구분, `^[A-Za-z0-9_-]{1,128}$`, 리터럴 `root` 거부), `resourceType`(`file`·`folder`), `includeDescendants`. `browseScope`는 `root`·My Drive URL을 실제 루트 폴더 ID로 변환하고 휴지통 항목·바로가기를 거부한다.
 - `gdrive_search`: `includeDescendants: true` 폴더마다 `'<folderId>' in ancestors and trashed = false and fullText contains '<escaped>'` 푸시다운(동시성 max 4). 직접 파일 규칙은 라이브 제목과 로컬 비교하며 형제 항목을 나열하지 않는다. 모든 결과를 라이브 재검증한다.
@@ -234,6 +238,17 @@ export type AdapterToolOutcome =
 - Shared Drive: `parentId`가 실제로 없을 때만 `sharedDriveId`(또는 `driveId`)로 대체하며, 해당 Shared Drive 루트가 승인된 경우에만 허용한다. 승인된 하위 폴더의 형제 폴더나 접근 불가한 중간 조상을 건너뛰지 않는다.
 - 바로가기(`application/vnd.google-apps.shortcut`): 바로가기 자체와 `shortcutDetails.targetId`(또는 `targetFileId`) 대상이 모두 범위 안에 있어야 한다. 체인·순환·폴더 대상은 거부한다. 탐색 한도는 `maxDepth = 10`, 후보당 `maxHops = 20`.
 - 0-Leak: 경로는 승인 경계부터만 표시하고, 증명되지 않은 Drive·Docs·Sheets·Slides 링크(라벨 포함)와 베어 URL을 `[masked]`로 치환한다.
+- 거부 정규화: 없는 파일, 접근 불가, 형식이 잘못된 메타데이터, 범위 밖으로 이동한 파일, 휴지통 항목, 범위 밖을 가리키는 바로가기, 업스트림 오류(HTTP 5xx 포함)는 모두 같은 `ACCESS_DENIED_OR_NOT_FOUND` 오류가 된다.
+
+### 4.5 Google Drive 게이트웨이 통합 (Stage 2)
+
+- **개인 GCP OAuth 설정**: 운영자는 자기 GCP 프로젝트에서 `drive.googleapis.com`과 `drivemcp.googleapis.com`을 사용 설정하고 웹 애플리케이션 유형의 OAuth 클라이언트를 만든다. 리디렉션 URI는 `${PUBLIC_BASE_URL}/api/adapters/gdrive/callback`이다. 서버는 `GOOGLE_CLIENT_ID`·`GOOGLE_CLIENT_SECRET`(둘 다 또는 둘 다 생략), 선택 값 `GOOGLE_CLOUD_PROJECT`(Drive MCP 요청에만 `x-goog-user-project` 헤더로 전송), `GDRIVE_MCP_URL`(로컬 목 테스트용)을 환경 변수로 읽는다. Docker Compose는 `.env`를 선택적으로 읽은 뒤 컨테이너용 `HOST`·`PORT`·`DATABASE_PATH`·`WEB_DIST`를 고정해 덮어쓴다.
+- **설정·활성 게이팅**: 어댑터는 서버에 설정되어 있고(`configured`) 사용자 자격 증명이 `active`일 때만 사용할 수 있다. Google 설정이 없으면 SQLite에 이전 자격 증명이 남아 있어도 상태는 `not_configured`이고, Drive 관련 연결·탐색·저장·호출에서 Google 네트워크 요청을 전혀 보내지 않는다. 대시보드는 설정 방법을 안내하고 연결 버튼을 비활성화한다.
+- **휴면 권한(Dormant Grants)**: 설정되지 않았거나 다시 로그인이 필요한 어댑터의 기존 규칙은 SQLite에 그대로 두되, MCP 출력(`scope_status` 규칙, `tools/list`, `tools/call`)과 서비스 간 마스킹 허용 목록에서 완전히 제외한다. 웹 UI에서는 다른 서비스를 편집하면서 휴면 규칙을 그대로 유지하거나 명시적으로 제거할 수 있지만, 새 Drive 규칙은 추가할 수 없다. 그대로 유지하는 휴면 규칙은 업스트림 호출 없이 저장된 행 그대로 보존한다.
+- **계정 고정(Account Pinning)과 트랜잭션 무효화**: 연결 시 검증된 OIDC `sub`의 해시(`accountKeyHash`)를 저장한다. 같은 계정으로 다시 연결하면 Drive 규칙과 대기 중인 승인을 유지한다. 다른 계정으로 다시 연결하거나 연결을 해제하면, 자격 증명 변경과 같은 DB 트랜잭션에서 그 사용자의 모든 `gdrive` 규칙을 삭제하고 대기 중인 `gdrive` 승인을 만료한다. 진행 중인 Drive 호출은 시작 시점의 계정을 고정하므로, 호출 도중 계정이 바뀌면 실패 처리되어 새 계정의 콘텐츠를 이전 권한으로 반환하지 않는다.
+- **라이브 검증**: `/api/bind`, `/api/profiles`, `/api/signed-sessions`, `/api/sessions/:id/rules`, `/api/approvals/:id/approve`로 새 Drive 규칙을 저장하기 전에 `get_file_metadata`로 ID 일치(대소문자 구분), 파일·폴더 유형 일치, 휴지통·바로가기 아님을 확인한다. 검증에 실패하면 DB를 바꾸지 않고 바인드 티켓도 소비하지 않는다. 제목·라벨·요청 데이터는 증거로 쓰지 않는다. 리터럴 `root`는 규칙으로 저장하지 않으며, `browseScope`만 이를 실제 폴더 ID로 바꾼다.
+- **통합 저장(Unified Save)**: 한 화면에서 Notion과 Drive 범위를 함께 고르고 `{ rules: [{ adapterId, selector, displayLabel }] }`를 한 번 저장하면 세션 전체를 교체하고 그 세션의 대기 중인 승인을 모두 만료한다. 기존 단일 어댑터 형식 `{ adapterId, rules }`는 그 어댑터의 규칙과 승인만 교체한다. `GET /api/bind`는 `(userId, bindingKind, externalKey)`가 정확히 일치하는 세션의 기존 규칙(휴면 규칙 포함)을 미리 불러온다. 중복은 `(adapterId, resourceId)` 단위로 판정하므로 서비스 간 같은 ID와 대소문자만 다른 Drive ID를 함께 저장할 수 있다.
+- **오류 구분**: 설정·활성 Drive 규칙이 있는 세션에서 리소스가 거부되면 `ACCESS_DENIED_OR_NOT_FOUND`를 반환한다. 해당 어댑터의 규칙이 하나도 없거나 세션이 철회되었으면 `SCOPE_NOT_CONFIGURED`를 반환한다. 호스트 세션에는 새 설정 링크(`setupUrl`)를, 폴백 세션에는 관리 주소(`manageUrl`)를 함께 보낸다.
 
 ---
 
@@ -255,8 +270,9 @@ sequenceDiagram
     Core-->>Claude: 1클릭 설정 링크 반환 (/ui/bind?ticket=...)
     Claude-->>User: 설정 링크 안내
 
-    User->>Core: 브라우저 로그인 → Notion URL 입력 → 하위 트리 선택 → [저장]
-    Core->>Core: work_sessions + session_scope_rules(selector_json, actions=["read"]) 저장
+    User->>Core: 브라우저 로그인 → 서비스 전환(Notion / Google Drive) → 주소 입력 → 하위 트리 선택 → [저장] 1회
+    Core->>Core: 새 Drive 규칙 라이브 검증(get_file_metadata, 계정 고정)
+    Core->>Core: work_sessions + session_scope_rules(adapterId별 selector_json, actions=["read"]) 한 트랜잭션으로 저장
 
     User->>Claude: "다익스트라 내용 찾아서 읽어줘"
     Claude->>Core: tools/call(notion_fetch, id=ChildPage)<br/>_meta["com.anthropic/session"]="v1.e1d3..."
@@ -269,6 +285,7 @@ sequenceDiagram
     Adapter->>Transport: Top-Down <page> 구조 증명 (Root → ... → ChildPage)
     Adapter-->>Core: {decision: "ALLOW", sanitizedPayload}
     Core->>Core: Audit Log 기록 (메타데이터 전용)
+    Core->>Core: 서비스 간 링크 마스킹 (명시 허용되지 않은 Drive 링크 → [masked])
     Core-->>Claude: 0-Leak 정제된 본문 반환
 ```
 
@@ -281,14 +298,15 @@ sequenceDiagram
     participant Core as ScopeMCP Core
     participant UI as Control Plane Web UI
 
-    Claude->>Core: tools/call(scope_request_expansion, adapter="notion", selector={...}, reason=...)
+    Claude->>Core: tools/call(scope_request_expansion, adapterId="gdrive", selector={...}, reason=...)
     Core->>Core: approval_requests(kind="scope_expansion", status="PENDING", csrf_nonce) 저장
     Core-->>Claude: status=PENDING_USER_APPROVAL + approvalUrl (/ui/approvals/:id)
 
-    Note over Claude,Core: MCP Bearer로 /ui/approvals/:id/approve 호출 시 403 차단
+    Note over Claude,Core: MCP Bearer로 POST /api/approvals/:id/approve 호출 시 403 차단
 
-    User->>UI: approvalUrl 접속 (Human Cookie 확인) → 대상·세션 확인 → [승인] (CSRF 검증)
-    UI->>Core: 지정 세션에만 ScopeRule 추가 + Audit Log 기록
+    User->>UI: approvalUrl 접속 (Human Cookie 확인) → 대상·세션 확인 → [승인]
+    UI->>Core: POST /api/approvals/:id/approve (CSRF + csrfNonce)
+    Core->>Core: Drive 대상 라이브 검증(get_file_metadata) → 지정 세션에만 ScopeRule 추가 + Audit Log 기록
     Core-->>UI: APPROVED (타 동시 세션 무영향)
 ```
 
@@ -340,7 +358,7 @@ CREATE TABLE upstream_credentials (
   adapter_id         TEXT NOT NULL,         -- 'notion' | 'gdrive' | ...
   key_id             TEXT NOT NULL,         -- 마스터키 로테이션 식별자
   encrypted_blob     TEXT NOT NULL,         -- JSON {v:1, alg:'aes-256-gcm', key_id, iv, tag, data}
-  status             TEXT NOT NULL,         -- 'active' | 'reauth_required'
+  status             TEXT NOT NULL,         -- 'active' | 'reauth_required' (서버 미설정 어댑터는 API에서 'not_configured'로 보고)
   updated_at         INTEGER NOT NULL,
   PRIMARY KEY (user_id, adapter_id)
 );
@@ -407,7 +425,7 @@ CREATE TABLE audit_logs (
   adapter_id         TEXT NOT NULL,         -- 'gateway' | 'notion' | 'gdrive' | ...
   tool               TEXT NOT NULL,
   action             TEXT NOT NULL,         -- 'read' | 'write' | 'admin'
-  target_id          TEXT,
+  target_id          TEXT,                  -- UUID·증명된 Drive ID는 원문, 그 밖에는 '<adapterId>:sha256:<16hex>', 대상 없음은 NULL
   decision           TEXT NOT NULL,         -- 'ALLOW' | 'DENY' | 'PENDING' | 'APPROVED' | 'REVOKED'
   reason_code        TEXT NOT NULL,
   latency_ms         INTEGER
@@ -432,10 +450,10 @@ scopemcp/
 │   ├── adapter-sdk/                  # ScopeAdapter 인터페이스, ScopeRule/Manifest 타입, 0-Leak 헬퍼, 적합성 테스트 스위트
 │   ├── core/                         # OAuth 2.1, Stateless MCP, SessionResolver, Action Gate, Approval, Audit, Vault, Drizzle DB
 │   ├── adapter-notion/               # Stage 1a 공식 Notion MCP 어댑터 (Top-Down Proof, Fan-out, 0-Leak Sanitizer)
-│   └── adapter-gdrive/               # Stage 2 공식 Drive MCP 어댑터 (Early-Stop, Parallel Read, Shortcut 이중 검증; 게이트웨이 등록은 후속)
+│   └── adapter-gdrive/               # Stage 2 공식 Drive MCP 어댑터 (Early-Stop, Parallel Read, Shortcut 이중 검증)
 ├── apps/
-│   ├── web/                          # React + Vite Control Plane UI (동적 어댑터 Selector, 승인, 감사 로그, 온보딩 체크리스트)
-│   └── server/                       # Hono 런타임 (Core + 어댑터 등록 + OAuth SSR 동의 화면 + apps/web 정적 서빙)
+│   ├── web/                          # React + Vite Control Plane UI (Notion + Drive 통합 Selector, 휴면 권한 표시, 승인, 감사 로그, 온보딩 체크리스트)
+│   └── server/                       # Hono 런타임 (Core + Notion·Drive 어댑터 등록 + Google OAuth + OAuth SSR 동의 화면 + apps/web 정적 서빙)
 └── docs/
     ├── SPEC_DRAFT.md                 # Notion 기획서 동기화본
     └── ARCHITECTURE.md               # 본 설계서
@@ -454,6 +472,10 @@ scopemcp/
 | 존재 오라클 & 업스트림 메타데이터 유출                                                                  | Core 단일 불투명 오류 정규화 (`integration_id`/`request_id` 제거)                                        |     구조적 차단     |
 | 원본 이동·삭제·권한 철회 후 캐시 부활                                                                   | 본문·ACL 무캐시 실시간 재검증                                                                            |     구조적 차단     |
 | 프롬프트 인젝션 자가 승인                                                                               | MCP Plane은 `PENDING`만 생성, 승인은 Control Plane(Human Cookie + CSRF) 전용                             |     구조적 차단     |
-| 교차 대화 세션 혼용 / 재접속 손실                                                                       | 서버 주입 `_meta["com.anthropic/session"]` Stateless 바인딩                                              | Claude.ai 실측 완료 |
-| 호스트 내장 커넥터·통합 검색·교차 채팅 메모리                                                           | 원격 MCP 서버 제어 불가 → Web UI 온보딩 체크리스트로 비활성화 안내                                       |      운영 경계      |
+| 교차 대화 세션 혼용 / 재접속 손실                                                                       | 서버 주입 `_meta["com.anthropic/session"]`·`_meta["openai/session"]` Stateless 바인딩                    | Claude.ai 실측 완료 |
+| 서비스 간 링크로 범위 밖 리소스 노출 (Notion ↔ Drive)                                                   | Core 서비스 간 마스킹: 명시 허용된 정확한 리소스 링크만 유지, 나머지는 라벨까지 `[masked]`              |     구조적 차단     |
+| Google 계정 전환 후 이전 권한 재사용                                                                    | `accountKeyHash` 계정 고정 + 재연결·해제 시 같은 트랜잭션에서 Drive 규칙 무효화, 진행 중 호출 실패 처리 |     구조적 차단     |
+| Google 설정 제거·재인증 필요 상태의 잔존 권한                                                           | 휴면 권한: MCP 출력·마스킹 허용 목록에서 제외, 설정 전 Google 네트워크 요청 0건                          |     구조적 차단     |
+| 감사 로그에 토큰·제목이 Drive ID로 기록                                                                 | 증거 기반 `target_id`: 업스트림 응답·라이브 메타데이터로 증명된 ID만 원문, 나머지는 해시                 |     구조적 차단     |
+| 호스트 내장 커넥터(Notion·Google Drive)·통합 검색·교차 채팅 메모리                                      | 원격 MCP 서버 제어 불가 → Web UI 온보딩 체크리스트(v3)로 비활성화 안내                                   |      운영 경계      |
 | 이미 대화·메모리에 출력된 과거 정보 회수                                                                | 플랫폼 구조상 회수 불가 → 신규 조회만 즉시 차단                                                          |      운영 경계      |
