@@ -10,6 +10,7 @@ import type { Hono } from 'hono';
 import { expect } from 'vitest';
 import type { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
 import { createApp, createSessionCaps } from '../src/app.js';
+import type { ProtocolLogger } from '../src/protocol-debug.js';
 import { hashPassword, pkceChallengeS256, randomToken } from '../src/security.js';
 import { createUpstreamServices } from '../src/upstream.js';
 
@@ -36,6 +37,9 @@ export function makeApp({
   notionMcpUrl,
   fetch,
   vaultKeyring = loadVaultKeyring({ databasePath: dbPath }),
+  transportSessionLimitPerUser,
+  debugProtocol,
+  protocolLogger,
 }: {
   dbPath?: string;
   vaultKeyring?: VaultKeyring;
@@ -45,6 +49,9 @@ export function makeApp({
   webDist?: string;
   notionMcpUrl?: string;
   fetch?: typeof globalThis.fetch;
+  transportSessionLimitPerUser?: number;
+  debugProtocol?: boolean;
+  protocolLogger?: ProtocolLogger;
 } = {}) {
   const db = openDatabase(dbPath);
   const upstream = createUpstreamServices({ db, vaultKeyring, now: clock, fetch });
@@ -59,6 +66,9 @@ export function makeApp({
     notionMcpUrl,
     upstream,
     sessionCaps,
+    transportSessionLimitPerUser,
+    debugProtocol,
+    protocolLogger,
   });
   return { db, fetch: appFetcher(app), upstream, sessionCaps };
 }

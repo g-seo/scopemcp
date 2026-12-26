@@ -11,6 +11,15 @@ export interface Config {
   publicBaseUrl: string;
   notionMcpUrl?: string;
   approvalTtlMs: number;
+  debugProtocol: boolean;
+}
+
+function parseDebugProtocol(value: string | undefined): boolean {
+  if (value === undefined) return false;
+  const normalized = value.toLowerCase();
+  if (value === '1' || normalized === 'true') return true;
+  if (value === '0' || normalized === 'false') return false;
+  throw new Error('SCOPEMCP_DEBUG_PROTOCOL must be one of 1, 0, true or false');
 }
 
 export function normalizeAdvertisedHost(host: string): string {
@@ -61,8 +70,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       );
     }
   }
+  const debugProtocol = parseDebugProtocol(env.SCOPEMCP_DEBUG_PROTOCOL);
   return {
     notionMcpUrl,
+    debugProtocol,
     approvalTtlMs: approvalTtlSeconds * 1000,
     host,
     port,

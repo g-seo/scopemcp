@@ -9,6 +9,7 @@ import {
 } from '@scopemcp/core';
 import { createApp } from './app.js';
 import type { Config } from './config.js';
+import type { ProtocolLogger } from './protocol-debug.js';
 import { createUpstreamServices } from './upstream.js';
 
 export async function startServer(
@@ -16,12 +17,18 @@ export async function startServer(
     Config,
     'host' | 'port' | 'databasePath' | 'webDist' | 'publicBaseUrl' | 'notionMcpUrl'
   > &
-    Partial<Pick<Config, 'approvalTtlMs'>>,
+    Partial<Pick<Config, 'approvalTtlMs' | 'debugProtocol'>>,
   {
     now,
     vaultKeyring,
     adapters = new AdapterRegistry([notionAdapter]),
-  }: { now?: () => number; adapters?: AdapterRegistry; vaultKeyring?: VaultKeyring } = {},
+    protocolLogger,
+  }: {
+    now?: () => number;
+    adapters?: AdapterRegistry;
+    vaultKeyring?: VaultKeyring;
+    protocolLogger?: ProtocolLogger;
+  } = {},
 ): Promise<{ url: string; db: Database; close(): Promise<void> }> {
   const db = openDatabase(config.databasePath);
   try {
@@ -31,7 +38,7 @@ export async function startServer(
       vaultKeyring:
         vaultKeyring ?? loadVaultKeyring({ databasePath: config.databasePath, env: process.env }),
     });
-    const app = createApp({ ...config, db, adapters, now, upstream });
+    const app = createApp({ ...config, db, adapters, now, upstream, protocolLogger });
     return await new Promise((resolve, reject) => {
       const server = serve(
         { fetch: app.fetch, hostname: config.host, port: config.port },
