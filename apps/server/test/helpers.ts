@@ -391,3 +391,118 @@ export async function expectNotionToolAnnotations(fetch: Fetcher, token: string)
     notion_query_database: read,
   });
 }
+
+type MockGoogle = Awaited<
+  ReturnType<
+    typeof import('../../../packages/core/test/support/mock-google-upstream.js').startMockGoogleUpstream
+  >
+>;
+const GOOGLE_HOSTS = new Set([
+  'accounts.google.com',
+  'oauth2.googleapis.com',
+  'www.googleapis.com',
+  'drivemcp.googleapis.com',
+]);
+
+/** One Drive MCP tools/call seen by the dispatcher. */
+export type DriveCall = { name: string; args: Record<string, unknown> };
+
+/**
+ * Routes upstream fetches to in-process Notion and Google mocks only. Every attempt is recorded
+ * at the fetch boundary, including requests a mock would reject, so zero-traffic assertions
+ * cannot be bypassed. `gate` can hold a Drive tool call before it is sent ('before') or before
+ * its response is returned ('after'), for deterministic mid-call race tests.
+ */
+export function upstreamDispatcher(mocks: { notion?: MockNotion; google?: MockGoogle }) {
+  const attempts: { service: 'google' | 'notion' | 'other'; url: string }[] = [];
+  const dispatcher = {
+    attempts,
+    googleAttempts: () => attempts.filter(({ service }) => service === 'google').length,
+    gate: null as null | ((call: DriveCall, phase: 'before' | 'after') => Promise<void> | void),
+    async fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+      const url = input instanceof Request ? input.url : String(input);
+      const parsed = URL.parse(url);
+      const google =
+        (parsed !== null && GOOGLE_HOSTS.has(parsed.hostname)) ||
+        (mocks.google !== undefined && url.startsWith(`${mocks.google.url}/`));
+      const notion = !google && mocks.notion !== undefined && url.startsWith(mocks.notion.url);
+      attempts.push({ service: google ? 'google' : notion ? 'notion' : 'other', url });
+      if (google && mocks.google) {
+        let call: DriveCall | null = null;
+        if (typeof init?.body === 'string') {
+          try {
+            const rpc = JSON.parse(init.body) as {
+              method?: string;
+              params?: { name?: string; arguments?: Record<string, unknown> };
+            };
+            if (rpc.method === 'tools/call') {
+              call = { name: String(rpc.params?.name), args: rpc.params?.arguments ?? {} };
+            }
+          } catch {
+            // Not JSON-RPC.
+          }
+        }
+        if (call) await dispatcher.gate?.(call, 'before');
+        const response = await mocks.google.fetch(input, init);
+        if (call) await dispatcher.gate?.(call, 'after');
+        return response;
+      }
+      if (notion && mocks.notion) return mocks.notion.fetch(input, init);
+      throw new TypeError(`Refused non-mock upstream request to ${url}`);
+    },
+  };
+  return dispatcher;
+}
+
+/** Google OAuth client configuration matching a mock Google upstream. */
+export function googleConfig(mock: MockGoogle, cloudProject?: string): GoogleConfig {
+  return {
+    clientId: mock.clientId,
+    clientSecret: mock.clientSecret,
+    ...(cloudProject !== undefined && { cloudProject }),
+  };
+}
+
+/** Runs connect, the mock Google consent and the callback. Returns the callback redirect. */
+export async function connectDrive(
+  fetch: Fetcher,
+  h: Human,
+  mock: MockGoogle,
+  subject?: string,
+): Promise<string | null> {
+  if (subject !== undefined) mock.subject = subject;
+  const begin = await fetch('/api/adapters/gdrive/connect', human(h));
+  expect(begin.status).toBe(200);
+  const { authorizationUrl } = (await begin.json()) as { authorizationUrl: string };
+  const { code, state } = await mock.authorize(authorizationUrl);
+  const callback = await fetch(
+    `/api/adapters/gdrive/callback?${new URLSearchParams({ code, state })}`,
+    { headers: { Cookie: h.cookie } },
+  );
+  expect(callback.status).toBe(302);
+  return callback.headers.get('Location');
+}
+
+/** A deterministic promise barrier. */
+export function barrier() {
+  let release = () => {};
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+/** Issues a bind ticket for a host conversation through scope_setup. */
+export async function bindTicket(
+  fetch: Fetcher,
+  token: string,
+  conversation: string,
+  metaKey = 'com.anthropic/session',
+): Promise<string> {
+  const { result } = await conversationCall(fetch, token, conversation, 'scope_setup', {}, metaKey);
+  const setupUrl = result.structuredContent?.setupUrl;
+  if (!setupUrl) throw new Error('Missing bind URL');
+  const ticket = new URL(setupUrl).searchParams.get('ticket');
+  if (!ticket) throw new Error('Missing bind ticket');
+  return ticket;
+}
