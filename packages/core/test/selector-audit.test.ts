@@ -766,11 +766,23 @@ describe.each(['HTTP', 'in-process'] as const)(
       db.insert(schema.users)
         .values({ id: userId, email: 'u1@example.com', passwordHash: 'test', createdAt: 1 })
         .run();
-      const vault = new TokenVault(db, loadVaultKeyring({ databasePath: ':memory:' }));
+      vault = new TokenVault(db, loadVaultKeyring({ databasePath: ':memory:' }));
       // A bare randomToken(12) bearer that starts with '1', as a Drive ID might.
       do bearer = randomBytes(12).toString('base64url');
       while (!bearer.startsWith('1'));
-      const tokens = google.issueTokens(undefined, undefined, bearer);
+      seedBearer(bearer);
+      transport = new UpstreamTransport({ vault, fetch: google.fetch });
+    });
+    afterEach(async () => {
+      db?.$client.close();
+      await google?.close();
+    });
+    let transport: UpstreamTransport;
+    let vault: TokenVault;
+
+    /** Issues a bearer through the mock and stores it as the user's Drive credential. */
+    function seedBearer(value: string) {
+      const tokens = google.issueTokens(undefined, undefined, value);
       vault.saveCredentials(
         userId,
         'gdrive',
@@ -790,13 +802,14 @@ describe.each(['HTTP', 'in-process'] as const)(
         },
         1,
       );
-      transport = new UpstreamTransport({ vault, fetch: google.fetch });
-    });
-    afterEach(async () => {
-      db?.$client.close();
-      await google?.close();
-    });
-    let transport: UpstreamTransport;
+    }
+    /** A selector-valid base64url bearer of the given size with no recognizable token format. */
+    function randomBearer(bytes: number) {
+      let value: string;
+      do value = randomBytes(bytes).toString('base64url');
+      while (/^(?:scp_|smcp_|ya29|1\/\/|eyJ|root$)|^[a-f0-9]+$/i.test(value));
+      return value;
+    }
 
     const adapter = (
       decide: (result: unknown) => string | undefined,
@@ -873,6 +886,128 @@ describe.each(['HTTP', 'in-process'] as const)(
         google.responseMode = responseMode;
         for (const id of [FILE, PARENT, SHARED, TARGET]) {
           expect(await audit(adapter(() => id)), id).toBe(id);
+        }
+      },
+    );
+
+    const metadata = (extra: Record<string, unknown> = {}) => ({
+      id: FILE,
+      title: 'Payroll',
+      mimeType: 'application/vnd.google-apps.document',
+      ...extra,
+    });
+    const structured = (record: unknown, text = JSON.stringify(record)) => ({
+      content: [{ type: 'text', text }],
+      structuredContent: record,
+    });
+    const textOnly = (...texts: string[]) => ({
+      content: texts.map((text) => ({ type: 'text', text })),
+    });
+
+    it.each([16, 54])(
+      'hashes a %i-character bearer that only nested text names as an ID',
+      async (length) => {
+        const value = randomBearer(length === 16 ? 12 : 40);
+        expect(value).toHaveLength(length);
+        expect(
+          validateSelector(DRIVE_SELECTOR, {
+            resourceId: value,
+            resourceType: 'file',
+            includeDescendants: false,
+          }),
+        ).toBe(true);
+        seedBearer(value);
+        const record = metadata({ description: { text: JSON.stringify({ id: value }) } });
+        for (const response of [structured(record), textOnly(JSON.stringify(record))]) {
+          google.toolResult = () => response;
+          expect(await audit(adapter(() => value))).toBe(hashOf('gdrive', value));
+          // The legitimate ID from the same response is still evidence.
+          expect(await audit(adapter(() => FILE))).toBe(FILE);
+        }
+        expect(google.toolCalls.map(({ token }) => token)).toContain(value);
+        expect(JSON.stringify(db.select().from(schema.auditLogs).all())).not.toContain(value);
+      },
+    );
+
+    it('takes evidence only from resource records in the MCP envelope', async () => {
+      const smuggled = JSON.stringify({ id: bearer, fileId: bearer });
+      const negatives: [string, unknown][] = [
+        ['JSON string in an array', structured(metadata({ tags: [smuggled] }))],
+        [
+          'text-shaped object',
+          structured(metadata({ description: { type: 'text', text: smuggled } })),
+        ],
+        ['description string', structured(metadata({ description: smuggled }))],
+        [
+          'nested content block',
+          structured(metadata({ content: [{ type: 'text', text: smuggled }] })),
+        ],
+        [
+          'nested envelope',
+          structured(metadata({ result: { structuredContent: { id: bearer } } })),
+        ],
+        ['fileContent', structured({ fileContent: smuggled })],
+        ['comment threads', structured({ fileContent: 'x', commentThreads: [{ id: bearer }] })],
+        ['title', structured(metadata({ title: bearer }))],
+        ['nested record', structured(metadata({ owner: { id: bearer } }))],
+        ['malformed JSON', textOnly(JSON.stringify(metadata()), `{"id":"${bearer}"`)],
+        ['scalar JSON', textOnly(JSON.stringify(metadata()), JSON.stringify(bearer))],
+        ['plain text', textOnly(JSON.stringify(metadata()), `id: ${bearer}`)],
+        [
+          'non-text blocks',
+          {
+            content: [
+              { type: 'text', text: JSON.stringify(metadata()) },
+              { type: 'resource', resource: { uri: 'x', text: smuggled, id: bearer } },
+              { type: 'json', id: bearer },
+              { type: 'image', data: smuggled },
+            ],
+          },
+        ],
+        [
+          'envelope metadata',
+          { ...structured(metadata()), _meta: { id: bearer }, id: bearer, fileId: bearer },
+        ],
+        ['text conflicting with structuredContent', structured(metadata(), smuggled)],
+      ];
+      for (const [name, response] of negatives) {
+        google.toolResult = () => response;
+        expect(await audit(adapter(() => bearer)), name).toBe(hashOf('gdrive', bearer));
+        if (JSON.stringify(response).includes(FILE)) {
+          expect(await audit(adapter(() => FILE)), name).toBe(FILE);
+        }
+      }
+      expect(JSON.stringify(db.select().from(schema.auditLogs).all())).not.toContain(bearer);
+    });
+
+    it.each(['structured', 'text'] as const)(
+      'accepts fileId, search files and shortcut targets as evidence (%s)',
+      async (mode) => {
+        const wrap = (record: unknown) =>
+          mode === 'structured' ? structured(record) : textOnly(JSON.stringify(record));
+        const cases: [unknown, string[]][] = [
+          [{ fileId: FILE, fileContent: 'body' }, [FILE]],
+          [
+            {
+              files: [
+                { id: OTHER, parentId: PARENT },
+                { id: FILE, sharedDriveId: SHARED, shortcutDetails: { targetId: TARGET } },
+              ],
+              nextPageToken: 'next-page-token-1',
+            },
+            [OTHER, FILE, PARENT, SHARED, TARGET],
+          ],
+          [
+            [{ id: OTHER }, { id: FILE }],
+            [OTHER, FILE],
+          ],
+        ];
+        for (const [record, ids] of cases) {
+          google.toolResult = () => wrap(record);
+          for (const id of ids) expect(await audit(adapter(() => id)), id).toBe(id);
+          expect(await audit(adapter(() => 'next-page-token-1'))).toBe(
+            hashOf('gdrive', 'next-page-token-1'),
+          );
         }
       },
     );

@@ -12,6 +12,7 @@ import {
 } from './cross-service-masking.js';
 import type { Database } from './db/client.js';
 import { auditLogs } from './db/schema.js';
+import { isPlainObject } from './selector.js';
 import { SessionResolver } from './session-resolver.js';
 import {
   createScopedUpstreamInvoker,
@@ -52,32 +53,53 @@ function isVerbatimId(value: string): boolean {
 }
 
 /**
- * Records every ID that a successful upstream response names under UPSTREAM_ID_KEYS, including
- * inside JSON text content. This is the live evidence that verifies an adapter's targetId: a
- * bearer token or a title never appears there, whatever its shape.
+ * Collects verification evidence from one successful MCP tool result, already unwrapped from
+ * JSON-RPC by UpstreamTransport. The evidence boundary has two separate steps:
+ *
+ * 1. Envelope decoding. Use structuredContent when it is a JSON object or array. Otherwise parse
+ *    each direct content[] entry with type 'text' once as JSON. Failed results, malformed
+ *    envelopes, malformed JSON, plain text, scalars and non-text blocks give no evidence.
+ * 2. Resource extraction. From the decoded value, a record or an array of records, take the exact
+ *    string values under UPSTREAM_ID_KEYS, the IDs in a search result's files[] records, and
+ *    shortcutDetails.targetId. No other field is read and no nested string is decoded again, so
+ *    text such as description, fileContent, commentThreads or titles cannot supply evidence.
+ *
+ * A bearer token or a title never appears in these positions, whatever its shape.
  */
-function collectUpstreamIds(value: unknown, ids: Set<string>, depth = 0): void {
-  if (depth > 32 || ids.size >= MAX_OBSERVED_IDS) return;
-  if (typeof value === 'string') {
-    const text = value.trim();
-    if (depth > 0 && (text.startsWith('{') || text.startsWith('['))) {
-      try {
-        collectUpstreamIds(JSON.parse(text), ids, depth + 1);
-      } catch {
-        // Not JSON; plain text never verifies an ID.
-      }
+function collectUpstreamIds(result: unknown, ids: Set<string>): void {
+  if (!isPlainObject(result) || result.isError === true) return;
+  const { structuredContent, content } = result;
+  if (isPlainObject(structuredContent) || Array.isArray(structuredContent)) {
+    collectResources(structuredContent, ids, 0);
+    return;
+  }
+  if (!Array.isArray(content)) return;
+  for (const block of content) {
+    if (!isPlainObject(block) || block.type !== 'text' || typeof block.text !== 'string') continue;
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(block.text);
+    } catch {
+      continue;
     }
-    return;
+    collectResources(decoded, ids, 0);
   }
+}
+
+function collectResources(value: unknown, ids: Set<string>, depth: number): void {
+  if (depth > 2 || ids.size >= MAX_OBSERVED_IDS) return;
   if (Array.isArray(value)) {
-    for (const item of value) collectUpstreamIds(item, ids, depth + 1);
+    for (const item of value) if (isPlainObject(item)) collectResources(item, ids, depth + 1);
     return;
   }
-  if (value === null || typeof value !== 'object') return;
-  for (const [key, item] of Object.entries(value)) {
-    if (UPSTREAM_ID_KEYS.has(key) && typeof item === 'string') ids.add(item);
-    else if (key === 'text' || typeof item === 'object') collectUpstreamIds(item, ids, depth + 1);
+  if (!isPlainObject(value)) return;
+  for (const key of UPSTREAM_ID_KEYS) {
+    const id = value[key];
+    if (typeof id === 'string' && ids.size < MAX_OBSERVED_IDS) ids.add(id);
   }
+  const shortcut = value.shortcutDetails;
+  if (isPlainObject(shortcut) && typeof shortcut.targetId === 'string') ids.add(shortcut.targetId);
+  if (depth === 0 && Array.isArray(value.files)) collectResources(value.files, ids, depth + 1);
 }
 
 /**
