@@ -2,7 +2,8 @@ import { schema, writeAuditLog } from '@scopemcp/core';
 import { and, desc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { GatewayContext } from './app.js';
-import { rejectBearer, requireHumanSession } from './control-plane.js';
+import { isAdapterAvailable, rejectBearer, requireHumanSession } from './control-plane.js';
+import { driveProvenance, GDRIVE } from './drive.js';
 
 import { profileResource } from './oauth.js';
 
@@ -57,24 +58,41 @@ export function registerSessionRoutes(app: Hono, ctx: GatewayContext) {
     });
   });
 
-  api.post('/api/sessions/:id/rules/:ruleId/revoke', rejectBearer, requireCsrf, (c) => {
+  api.post('/api/sessions/:id/rules/:ruleId/revoke', rejectBearer, requireCsrf, async (c) => {
     const { userId } = c.get('humanSession');
     const sessionId = c.req.param('id');
     const ruleId = c.req.param('ruleId');
+    const owned = and(
+      eq(sessionScopeRules.id, ruleId),
+      eq(sessionScopeRules.sessionId, sessionId),
+      eq(sessionScopeRules.userId, userId),
+    );
+    const original = ctx.db.select().from(sessionScopeRules).where(owned).get();
+    if (!original) return c.json({ error: 'not_found' }, 404);
+    const resourceId =
+      typeof original.selector.resourceId === 'string' ? original.selector.resourceId : null;
+    // Live provenance is looked up only for a configured, active Drive (D11, D12). Otherwise the
+    // rule is deleted locally with zero upstream calls and its target is hashed.
+    const pin =
+      original.adapterId === GDRIVE &&
+      resourceId !== null &&
+      isAdapterAvailable(ctx, userId, GDRIVE)
+        ? await driveProvenance(ctx, userId, resourceId)
+        : null;
     const revoked = ctx.db.transaction(
       (tx) => {
-        const rule = tx
-          .delete(sessionScopeRules)
-          .where(
-            and(
-              eq(sessionScopeRules.id, ruleId),
-              eq(sessionScopeRules.sessionId, sessionId),
-              eq(sessionScopeRules.userId, userId),
-            ),
-          )
-          .returning()
-          .get();
+        const rule = tx.delete(sessionScopeRules).where(owned).returning().get();
         if (!rule) return false;
+        const target =
+          typeof rule.selector.resourceId === 'string' ? rule.selector.resourceId : null;
+        let verified = pin !== null && target === resourceId;
+        if (verified) {
+          try {
+            pin?.assert();
+          } catch {
+            verified = false;
+          }
+        }
         writeAuditLog(tx, {
           ts: ctx.now(),
           userId,
@@ -82,7 +100,8 @@ export function registerSessionRoutes(app: Hono, ctx: GatewayContext) {
           adapterId: rule.adapterId,
           tool: 'scope_revoke',
           action: 'admin',
-          targetId: typeof rule.selector.resourceId === 'string' ? rule.selector.resourceId : null,
+          targetId: target,
+          targetIdVerified: verified,
           decision: 'REVOKED',
           reasonCode: 'RULE_REVOKED',
           latencyMs: null,

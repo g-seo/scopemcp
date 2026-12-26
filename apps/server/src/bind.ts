@@ -1,16 +1,28 @@
 import { randomUUID } from 'node:crypto';
 import {
+  type AdapterRegistry,
   type Database,
   isPlainObject,
   type SessionBinding,
+  SessionResolver,
   schema,
+  type UpstreamAccountPin,
   validateSelector,
 } from '@scopemcp/core';
-import { and, count, eq, gt, isNull, lte } from 'drizzle-orm';
+import { and, count, eq, gt, isNull, lte, notInArray } from 'drizzle-orm';
 import { type Context, Hono } from 'hono';
 import type { GatewayContext } from './app.js';
-import { adapterStatuses, readJson, requireHumanSession } from './control-plane.js';
+import {
+  adapterConfigured,
+  adapterStatuses,
+  isAdapterAvailable,
+  readJson,
+  requireHumanSession,
+} from './control-plane.js';
+import { GDRIVE, isExcludedDriveId, pinnedDriveInvoker, verifyDriveGrants } from './drive.js';
 import { randomToken, sha256Hex } from './security.js';
+
+type ScopeAdapter = NonNullable<ReturnType<AdapterRegistry['get']>>;
 
 const { approvalRequests, bindTickets, sessionScopeRules, workSessions } = schema;
 export const BIND_TICKET_TTL_MS = 15 * 60 * 1000;
@@ -74,36 +86,272 @@ function checkTicket(db: Pick<Database, 'select'>, token: unknown, userId: strin
   return { row };
 }
 
-export function parseRules(input: unknown[], selectorSchema: Record<string, unknown>) {
-  const rules: { selector: Record<string, unknown>; displayLabel: string }[] = [];
-  const seen = new Set<string>();
-  for (const rule of input) {
-    if (
-      !isPlainObject(rule) ||
-      !isPlainObject(rule.selector) ||
-      !validateSelector(selectorSchema, rule.selector) ||
-      typeof rule.selector.resourceId !== 'string'
-    ) {
-      return null;
-    }
-    const { selector, displayLabel = rule.selector.resourceId } = rule;
-    if (typeof displayLabel !== 'string' || displayLabel.length > 200) return null;
-    const resourceId = rule.selector.resourceId.toLowerCase();
-    if (seen.has(resourceId)) return null;
-    seen.add(resourceId);
-    rules.push({ selector: { ...selector, resourceId }, displayLabel });
-  }
-  return rules;
+export interface ParsedRule {
+  adapterId: string;
+  selector: Record<string, unknown>;
+  displayLabel: string;
 }
 
-export function parseSessionRules(ctx: GatewayContext, body: Record<string, unknown>) {
-  const adapter = typeof body.adapterId === 'string' ? ctx.adapters.get(body.adapterId) : undefined;
-  if (!adapter || !Array.isArray(body.rules) || body.rules.length < 1 || body.rules.length > 100) {
-    return { error: 'invalid_request' } as const;
+/**
+ * Validates one rule against its own adapter's selector schema. Only Notion IDs (UUIDs) are
+ * lowercased. Drive IDs keep their exact case, and the 'root' alias and recognized token
+ * formats are rejected (D7, D10).
+ */
+export function parseRule(adapter: ScopeAdapter, rule: unknown): ParsedRule | null {
+  const adapterId = adapter.manifest.id;
+  if (
+    !isPlainObject(rule) ||
+    !isPlainObject(rule.selector) ||
+    !validateSelector(adapter.manifest.selectorSchema, rule.selector) ||
+    typeof rule.selector.resourceId !== 'string'
+  ) {
+    return null;
   }
-  const rules = parseRules(body.rules, adapter.manifest.selectorSchema);
-  if (!rules) return { error: 'invalid_selector' } as const;
-  return { adapterId: adapter.manifest.id, rules };
+  const { selector, displayLabel = rule.selector.resourceId } = rule;
+  if (typeof displayLabel !== 'string' || displayLabel.length > 200) return null;
+  let resourceId = rule.selector.resourceId;
+  if (adapterId === 'notion') resourceId = resourceId.toLowerCase();
+  else if (adapterId === GDRIVE && isExcludedDriveId(resourceId)) return null;
+  return { adapterId, selector: { ...selector, resourceId }, displayLabel };
+}
+
+export type ParsedRuleSet =
+  | { mode: 'unified'; rules: ParsedRule[] }
+  | { mode: 'legacy'; adapterId: string; rules: ParsedRule[] };
+
+/**
+ * Parses a unified { rules: [{ adapterId, selector, displayLabel? }] } payload, which replaces
+ * the whole session, or a legacy { adapterId, rules } payload, which replaces only that
+ * adapter's rules (D3, D6). Duplicates are detected per adapter, so identical IDs of distinct
+ * adapters and case-distinct Drive IDs are allowed.
+ */
+export function parseSessionRules(
+  ctx: GatewayContext,
+  body: Record<string, unknown>,
+): ParsedRuleSet | { error: 'invalid_request' | 'invalid_selector' } {
+  const legacy = body.adapterId !== undefined;
+  const legacyAdapter =
+    typeof body.adapterId === 'string' ? ctx.adapters.get(body.adapterId) : undefined;
+  if (
+    (legacy && !legacyAdapter) ||
+    !Array.isArray(body.rules) ||
+    body.rules.length < 1 ||
+    body.rules.length > 100
+  ) {
+    return { error: 'invalid_request' };
+  }
+  const rules: ParsedRule[] = [];
+  const seen = new Set<string>();
+  for (const rule of body.rules) {
+    if (!isPlainObject(rule)) return { error: 'invalid_selector' };
+    let adapter: ScopeAdapter | undefined;
+    if (legacyAdapter) {
+      // Existing fixtures repeat the payload's adapter ID on each rule; a different one conflicts.
+      if (rule.adapterId !== undefined && rule.adapterId !== legacyAdapter.manifest.id) {
+        return { error: 'invalid_request' };
+      }
+      adapter = legacyAdapter;
+    } else {
+      adapter = typeof rule.adapterId === 'string' ? ctx.adapters.get(rule.adapterId) : undefined;
+      if (!adapter) return { error: 'invalid_request' };
+    }
+    const parsed = parseRule(adapter, rule);
+    if (!parsed) return { error: 'invalid_selector' };
+    const key = JSON.stringify([parsed.adapterId, parsed.selector.resourceId]);
+    if (seen.has(key)) return { error: 'invalid_selector' };
+    seen.add(key);
+    rules.push(parsed);
+  }
+  return legacyAdapter
+    ? { mode: 'legacy', adapterId: legacyAdapter.manifest.id, rules }
+    : { mode: 'unified', rules };
+}
+
+type StoredRule = typeof sessionScopeRules.$inferSelect;
+
+function sameGrant(row: StoredRule, rule: ParsedRule): boolean {
+  const keys = ['resourceId', 'resourceType', 'includeDescendants'] as const;
+  return (
+    row.adapterId === rule.adapterId &&
+    row.displayLabel === rule.displayLabel &&
+    Object.keys(row.selector).length === keys.length &&
+    Object.keys(rule.selector).length === keys.length &&
+    keys.every((key) => row.selector[key] === rule.selector[key])
+  );
+}
+
+export interface PreparedSave {
+  parsed: ParsedRuleSet;
+  /** Rules to insert. Every new Drive rule in it was verified live. */
+  inserts: ParsedRule[];
+  /** Unchanged stored Drive rows kept as they are, including dormant ones (D11). */
+  retained: StoredRule[];
+  /** The account that verified the new Drive rules, re-checked at commit. */
+  pin?: UpstreamAccountPin;
+}
+
+export type SaveFailure = { status: 400 | 404 | 409 | 410 | 502; error: string };
+
+/** Reads the stored rules of one owned session, for retention checks. */
+export function storedRules(
+  db: Pick<Database, 'select'>,
+  userId: string,
+  sessionId: string | undefined,
+): StoredRule[] {
+  if (sessionId === undefined) return [];
+  return db
+    .select()
+    .from(sessionScopeRules)
+    .where(and(eq(sessionScopeRules.userId, userId), eq(sessionScopeRules.sessionId, sessionId)))
+    .all();
+}
+
+/**
+ * Prepares a rule save outside any transaction (D11, D12). An exact stored Drive grant of the
+ * same session is retained without an upstream call. Any other Drive rule needs Google Drive to
+ * be configured and active and is verified live under one account pin. New Drive grants are
+ * never accepted while Drive is unavailable, so dormant grants cannot be added, relabeled,
+ * widened or copied between sessions.
+ */
+export async function prepareRuleSave(
+  ctx: GatewayContext,
+  userId: string,
+  parsed: ParsedRuleSet,
+  existing: readonly StoredRule[],
+): Promise<PreparedSave | SaveFailure> {
+  const retained: StoredRule[] = [];
+  const inserts: ParsedRule[] = [];
+  const verify: ParsedRule[] = [];
+  for (const rule of parsed.rules) {
+    if (rule.adapterId !== GDRIVE) {
+      inserts.push(rule);
+      continue;
+    }
+    const match = existing.find((row) => !retained.includes(row) && sameGrant(row, rule));
+    if (match) retained.push(match);
+    else verify.push(rule);
+  }
+  let pin: UpstreamAccountPin | undefined;
+  if (verify.length) {
+    if (!isAdapterAvailable(ctx, userId, GDRIVE)) {
+      return { status: 409, error: 'adapter_unavailable' };
+    }
+    const verified = await verifyDriveGrants(
+      ctx,
+      userId,
+      verify.map(({ selector }) => selector),
+    );
+    if (!verified.ok) {
+      return {
+        status:
+          verified.error === 'resource_unverified'
+            ? 400
+            : verified.error === 'upstream_unavailable'
+              ? 502
+              : 409,
+        error: verified.error,
+      };
+    }
+    pin = verified.pin;
+    inserts.push(...verify);
+  }
+  return { parsed, inserts, retained, ...(pin && { pin }) };
+}
+
+/**
+ * Re-checks a prepared save inside the write transaction, before its first mutation: the
+ * verifying account is still connected and every retained row is unchanged in that session.
+ */
+export function checkPreparedSave(
+  tx: Pick<Database, 'select'>,
+  userId: string,
+  sessionId: string | undefined,
+  prepared: PreparedSave,
+): SaveFailure | null {
+  if (prepared.pin) {
+    try {
+      prepared.pin.assert();
+    } catch {
+      return { status: 409, error: 'adapter_unavailable' };
+    }
+  }
+  if (!prepared.retained.length) return null;
+  const current = storedRules(tx, userId, sessionId);
+  const unchanged = prepared.retained.every((row) => {
+    const now = current.find(({ id }) => id === row.id);
+    return now !== undefined && JSON.stringify(now) === JSON.stringify(row);
+  });
+  return unchanged ? null : { status: 409, error: 'scope_changed' };
+}
+
+/**
+ * Replaces a session's rules. A unified save replaces the whole session and expires all of its
+ * pending approvals; a legacy save replaces and expires only its adapter's (D6). Retained rows
+ * stay untouched; every other row in scope is removed.
+ */
+export function replaceSessionRules(
+  tx: Pick<Database, 'update' | 'delete' | 'insert'>,
+  {
+    userId,
+    sessionId,
+    prepared,
+    now,
+    addedVia,
+  }: {
+    userId: string;
+    sessionId: string;
+    prepared: Pick<PreparedSave, 'parsed' | 'inserts' | 'retained'>;
+    now: number;
+    addedVia: 'initial_bind' | 'ui_edit';
+  },
+) {
+  const { parsed, inserts, retained } = prepared;
+  const adapterScope = parsed.mode === 'legacy' ? parsed.adapterId : undefined;
+  tx.update(approvalRequests)
+    .set({ status: 'EXPIRED', decidedAt: now })
+    .where(
+      and(
+        eq(approvalRequests.sessionId, sessionId),
+        eq(approvalRequests.userId, userId),
+        eq(approvalRequests.status, 'PENDING'),
+        adapterScope === undefined ? undefined : eq(approvalRequests.adapterId, adapterScope),
+      ),
+    )
+    .run();
+  tx.delete(sessionScopeRules)
+    .where(
+      and(
+        eq(sessionScopeRules.sessionId, sessionId),
+        eq(sessionScopeRules.userId, userId),
+        adapterScope === undefined ? undefined : eq(sessionScopeRules.adapterId, adapterScope),
+        retained.length
+          ? notInArray(
+              sessionScopeRules.id,
+              retained.map(({ id }) => id),
+            )
+          : undefined,
+      ),
+    )
+    .run();
+  if (!inserts.length) return;
+  tx.insert(sessionScopeRules)
+    .values(
+      inserts.map((rule): typeof sessionScopeRules.$inferInsert => ({
+        ...rule,
+        id: randomUUID(),
+        userId,
+        sessionId,
+        selectorType: 'hierarchy',
+        actions: ['read'],
+        addedVia,
+        createdAt: now,
+      })),
+    )
+    .run();
+}
+
+export function saveFailure(c: Context, failure: SaveFailure) {
+  return c.json({ error: failure.error }, failure.status);
 }
 
 export async function browseAdapterScope(
@@ -115,12 +363,19 @@ export async function browseAdapterScope(
 ) {
   const adapter = typeof adapterId === 'string' ? ctx.adapters.get(adapterId) : undefined;
   if (!adapter) return c.json({ error: 'invalid_request' }, 400);
+  // An unconfigured adapter is never contacted (D11).
+  if (!adapterConfigured(ctx, adapter.manifest.id)) {
+    return c.json({ error: 'adapter_unavailable' }, 409);
+  }
   try {
-    const upstream = ctx.upstream.transport.scopedInvoker({
-      adapter,
-      userId,
-      allowedActions: ['read'],
-    });
+    const upstream =
+      adapter.manifest.id === GDRIVE
+        ? pinnedDriveInvoker(ctx, userId).invoker
+        : ctx.upstream.transport.scopedInvoker({
+            adapter,
+            userId,
+            allowedActions: ['read'],
+          });
     return c.json(await adapter.browseScope(upstream, { url }));
   } catch (error) {
     if (error instanceof Error && error.message === 'INVALID_SCOPE_INPUT') {
@@ -130,64 +385,30 @@ export async function browseAdapterScope(
   }
 }
 
-export function replaceSessionRules(
-  tx: Pick<Database, 'update' | 'delete' | 'insert'>,
-  {
-    userId,
-    sessionId,
-    adapterId,
-    rules,
-    now,
-    addedVia,
-  }: {
-    userId: string;
-    sessionId: string;
-    adapterId: string;
-    rules: NonNullable<ReturnType<typeof parseRules>>;
-    now: number;
-    addedVia: 'initial_bind' | 'ui_edit';
-  },
-) {
-  tx.update(approvalRequests)
-    .set({ status: 'EXPIRED', decidedAt: now })
-    .where(
-      and(
-        eq(approvalRequests.sessionId, sessionId),
-        eq(approvalRequests.userId, userId),
-        eq(approvalRequests.status, 'PENDING'),
-      ),
-    )
-    .run();
-  tx.delete(sessionScopeRules)
-    .where(and(eq(sessionScopeRules.sessionId, sessionId), eq(sessionScopeRules.userId, userId)))
-    .run();
-  tx.insert(sessionScopeRules)
-    .values(
-      rules.map((rule): typeof sessionScopeRules.$inferInsert => ({
-        ...rule,
-        id: randomUUID(),
-        userId,
-        sessionId,
-        adapterId,
-        selectorType: 'hierarchy',
-        actions: ['read'],
-        addedVia,
-        createdAt: now,
-      })),
-    )
-    .run();
-}
-
 export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
   const api = new Hono();
   const requireSession = requireHumanSession(ctx, { csrf: false });
   const requireCsrf = requireHumanSession(ctx, { csrf: true });
+  const sessions = new SessionResolver(ctx.db);
+  const lookup = (userId: string, row: { bindingKind: string; externalKey: string }) =>
+    sessions.lookup(userId, row as SessionBinding);
 
   api.get('/api/bind', requireSession, (c) => {
     const { userId } = c.get('humanSession');
     const ticket = checkTicket(ctx.db, c.req.query('ticket'), userId, ctx.now());
     if (!('row' in ticket) || !ticket.row) return c.json({ error: ticket.error }, ticket.status);
-    return c.json({ expiresAt: ticket.row.expiresAt, adapters: adapterStatuses(ctx, userId) });
+    // Preload only this exact (user, host kind, conversation) binding, including dormant grants,
+    // so adding one service keeps the others (D3, D11).
+    const session = lookup(userId, ticket.row);
+    return c.json({
+      expiresAt: ticket.row.expiresAt,
+      adapters: adapterStatuses(ctx, userId),
+      existingRules: (session?.rules ?? []).map(({ adapterId, selector, displayLabel }) => ({
+        adapterId,
+        selector,
+        displayLabel,
+      })),
+    });
   });
 
   api.post('/api/bind/browse', requireCsrf, async (c) => {
@@ -208,15 +429,42 @@ export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
     if (response) return response;
     const parsed = parseSessionRules(ctx, body);
     if ('error' in parsed) return c.json({ error: parsed.error }, 400);
-    const { adapterId, rules } = parsed;
 
     const { userId } = c.get('humanSession');
+    // Authenticate the ticket before any upstream verification.
+    const preflight = checkTicket(ctx.db, body.ticket, userId, ctx.now());
+    if (!('row' in preflight) || !preflight.row) {
+      return c.json({ error: preflight.error }, preflight.status);
+    }
+    const existingId = lookup(userId, preflight.row)?.id;
+    const prepared = await prepareRuleSave(
+      ctx,
+      userId,
+      parsed,
+      storedRules(ctx.db, userId, existingId),
+    );
+    if ('error' in prepared) return saveFailure(c, prepared);
+
     const result = ctx.db.transaction(
-      (tx) => {
+      (tx): SaveFailure | { ruleCount: number; sessionId: string } => {
         const now = ctx.now();
         const ticket = checkTicket(tx, body.ticket, userId, now);
         if (!('row' in ticket) || !ticket.row) return ticket;
         const { ticketHash, bindingKind, externalKey } = ticket.row;
+        const current = tx
+          .select({ id: workSessions.id })
+          .from(workSessions)
+          .where(
+            and(
+              eq(workSessions.userId, userId),
+              eq(workSessions.bindingKind, bindingKind),
+              eq(workSessions.externalKey, externalKey),
+            ),
+          )
+          .get();
+        if (current?.id !== existingId) return { status: 409, error: 'scope_changed' } as const;
+        const stale = checkPreparedSave(tx, userId, existingId, prepared);
+        if (stale) return stale;
         const consumed = tx
           .update(bindTickets)
           .set({ usedAt: now })
@@ -250,15 +498,8 @@ export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
           .returning({ id: workSessions.id })
           .get();
 
-        replaceSessionRules(tx, {
-          userId,
-          sessionId,
-          adapterId,
-          rules,
-          now,
-          addedVia: 'initial_bind',
-        });
-        return { ruleCount: rules.length, sessionId };
+        replaceSessionRules(tx, { userId, sessionId, prepared, now, addedVia: 'initial_bind' });
+        return { ruleCount: parsed.rules.length, sessionId };
       },
       { behavior: 'immediate' },
     );

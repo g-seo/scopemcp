@@ -1,3 +1,4 @@
+import { gdriveAdapter } from '@scopemcp/adapter-gdrive';
 import { notionAdapter } from '@scopemcp/adapter-notion';
 import {
   AdapterRegistry,
@@ -10,6 +11,7 @@ import type { Hono } from 'hono';
 import { expect } from 'vitest';
 import type { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
 import { createApp, createSessionCaps } from '../src/app.js';
+import type { GoogleConfig } from '../src/config.js';
 import type { ProtocolLogger } from '../src/protocol-debug.js';
 import { hashPassword, pkceChallengeS256, randomToken } from '../src/security.js';
 import { createUpstreamServices } from '../src/upstream.js';
@@ -40,8 +42,12 @@ export function makeApp({
   transportSessionLimitPerUser,
   debugProtocol,
   protocolLogger,
+  google,
+  revocationTimeoutMs,
 }: {
   dbPath?: string;
+  google?: GoogleConfig;
+  revocationTimeoutMs?: number;
   vaultKeyring?: VaultKeyring;
   clock?: () => number;
   approvalTtlMs?: number;
@@ -54,12 +60,19 @@ export function makeApp({
   protocolLogger?: ProtocolLogger;
 } = {}) {
   const db = openDatabase(dbPath);
-  const upstream = createUpstreamServices({ db, vaultKeyring, now: clock, fetch });
+  const upstream = createUpstreamServices({
+    db,
+    vaultKeyring,
+    now: clock,
+    fetch,
+    google,
+    revocationTimeoutMs,
+  });
   const sessionCaps = createSessionCaps();
   const app = createApp({
     db,
     publicBaseUrl,
-    adapters: new AdapterRegistry([notionAdapter]),
+    adapters: new AdapterRegistry([notionAdapter, gdriveAdapter]),
     webDist,
     now: clock,
     approvalTtlMs,

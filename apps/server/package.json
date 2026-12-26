@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@hono/node-server": "catalog:",
+    "@scopemcp/adapter-gdrive": "workspace:*",
     "@scopemcp/adapter-notion": "workspace:*",
     "@scopemcp/core": "workspace:*",
     "drizzle-orm": "catalog:",

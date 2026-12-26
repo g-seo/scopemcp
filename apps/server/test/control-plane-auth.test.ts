@@ -104,7 +104,10 @@ describe('control plane authentication', () => {
     expect(await status.json()).toEqual({
       publicBaseUrl: BASE,
       mcpUrl: `${BASE}/mcp`,
-      adapters: [{ id: 'notion', displayName: 'Notion', status: 'not_connected' }],
+      adapters: [
+        { id: 'notion', displayName: 'Notion', configured: true, status: 'not_connected' },
+        { id: 'gdrive', displayName: 'Google Drive', configured: false, status: 'not_configured' },
+      ],
     });
   });
 

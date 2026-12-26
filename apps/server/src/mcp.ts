@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import {
+  type AdapterRegistry,
   hasHostSessionMeta,
   isPlainObject,
   isProfileSlug,
+  OPAQUE_ERROR,
   runAdapterTool,
   SessionResolver,
   signedClientKey,
@@ -58,31 +60,65 @@ const SCOPE_SETUP_TOOL = {
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 };
 
-const SCOPE_REQUEST_EXPANSION_TOOL = {
-  name: 'scope_request_expansion',
-  description:
-    'Ask the user to approve one more document for this conversation. Access is granted only after the user approves it in the ScopeMCP web UI.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      adapterId: { type: 'string', enum: ['notion'] },
-      selector: {
-        type: 'object',
-        properties: {
-          resourceId: { type: 'string', format: 'uuid' },
-          resourceType: { enum: ['page', 'database', 'folder'] },
-          includeDescendants: { type: 'boolean' },
-        },
-        required: ['resourceId', 'resourceType', 'includeDescendants'],
-        additionalProperties: false,
+type AdapterManifest = NonNullable<ReturnType<AdapterRegistry['get']>>['manifest'];
+const SCOPE_REQUEST_EXPANSION_NAME = 'scope_request_expansion';
+/** Accepts Google Drive file and folder IDs and Notion UUIDs in one flat selector. */
+const MIXED_RESOURCE_ID = '^[A-Za-z0-9_-]{1,128}$';
+
+/**
+ * Builds scope_request_expansion for the user's configured and active adapters. A single adapter
+ * advertises its own selector schema. Several adapters share one flat selector, without schema
+ * combinators, whose resourceType is the union of theirs. Execution still validates the request
+ * against the named adapter's own selector schema.
+ */
+function expansionTool(manifests: readonly AdapterManifest[]) {
+  const [only] = manifests;
+  const selector =
+    manifests.length === 1 && only
+      ? only.selectorSchema
+      : {
+          type: 'object',
+          properties: {
+            resourceId: {
+              type: 'string',
+              pattern: MIXED_RESOURCE_ID,
+              description:
+                'A Google Drive file or folder ID (case-sensitive) or a Notion page or database UUID.',
+            },
+            resourceType: {
+              enum: [
+                ...new Set(
+                  manifests.flatMap(({ selectorSchema }) => {
+                    const properties = selectorSchema.properties as
+                      | Record<string, { enum?: unknown[] }>
+                      | undefined;
+                    return properties?.resourceType?.enum ?? [];
+                  }),
+                ),
+              ],
+            },
+            includeDescendants: { type: 'boolean' },
+          },
+          required: ['resourceId', 'resourceType', 'includeDescendants'],
+          additionalProperties: false,
+        };
+  return {
+    name: SCOPE_REQUEST_EXPANSION_NAME,
+    description:
+      'Ask the user to approve one more document for this conversation. Access is granted only after the user approves it in the ScopeMCP web UI.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        adapterId: { type: 'string', enum: manifests.map(({ id }) => id) },
+        selector,
+        reason: { type: 'string', minLength: 1, maxLength: 500 },
       },
-      reason: { type: 'string', minLength: 1, maxLength: 500 },
+      required: ['adapterId', 'selector', 'reason'],
+      additionalProperties: false,
     },
-    required: ['adapterId', 'selector', 'reason'],
-    additionalProperties: false,
-  },
-  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-};
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  };
+}
 
 function asObject(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -350,11 +386,15 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
       case 'ping':
         return respond({});
       case 'tools/list': {
-        const active = adapterStatuses(ctx, token.userId).filter(
-          ({ status }) => status === 'active',
-        );
+        // Only configured and active adapters are advertised (D11).
+        const active = adapterStatuses(ctx, token.userId)
+          .filter(({ status }) => status === 'active')
+          .flatMap(({ id }) => {
+            const manifest = ctx.adapters.get(id)?.manifest;
+            return manifest ? [manifest] : [];
+          });
         const exposed = active
-          .flatMap(({ id }) => ctx.adapters.get(id)?.manifest.exposedTools ?? [])
+          .flatMap(({ exposedTools }) => exposedTools)
           .map(({ name, description, inputSchema, action }) => ({
             name,
             description,
@@ -367,7 +407,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           }));
         const tools = [
           SCOPE_STATUS_TOOL,
-          ...(active.length ? [SCOPE_SETUP_TOOL, SCOPE_REQUEST_EXPANSION_TOOL] : []),
+          ...(active.length ? [SCOPE_SETUP_TOOL, expansionTool(active)] : []),
           ...exposed,
         ];
         const listed =
@@ -391,7 +431,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         const gatewayTool =
           name === SCOPE_STATUS_TOOL.name ||
           name === SCOPE_SETUP_TOOL.name ||
-          name === SCOPE_REQUEST_EXPANSION_TOOL.name;
+          name === SCOPE_REQUEST_EXPANSION_NAME;
         const knownTool = gatewayTool || spec !== undefined;
         diagnostics.toolName = gatewayTool ? name : (spec?.name ?? 'unknown');
         const started = performance.now();
@@ -444,6 +484,13 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           });
         }
         const { binding, session } = resolved;
+        // Dormant rules of unconfigured or inactive adapters are excluded from every MCP output,
+        // tool call and cross-service masking grant (D9, D11).
+        const statuses = adapterStatuses(ctx, token.userId);
+        const available = new Set(
+          statuses.filter(({ status }) => status === 'active').map(({ id }) => id),
+        );
+        const visibleRules = session?.rules.filter((rule) => available.has(rule.adapterId)) ?? [];
         const rateLimited = () => {
           audit('DENY', 'RATE_LIMITED', session?.id ?? null);
           return respondTool({
@@ -516,7 +563,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           });
         }
 
-        if (name === SCOPE_REQUEST_EXPANSION_TOOL.name) {
+        if (name === SCOPE_REQUEST_EXPANSION_NAME) {
           if (session?.status !== 'active') return notConfigured();
           const request = createExpansionRequest(ctx, {
             userId: token.userId,
@@ -565,9 +612,22 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         }
 
         if (adapter && spec) {
-          const rules =
-            session?.rules.filter((rule) => rule.adapterId === adapter.manifest.id) ?? [];
+          const adapterId = adapter.manifest.id;
+          const rules = visibleRules.filter((rule) => rule.adapterId === adapterId);
           if (session?.status !== 'active' || !rules.length) return notConfigured();
+          // Account-bound adapters pin this whole call to the connected account (D7).
+          let accountPin: ReturnType<typeof ctx.upstream.transport.pinAccount> | undefined;
+          if (adapter.manifest.authSpec.kind === 'oauth2_gcp') {
+            try {
+              accountPin = ctx.upstream.transport.pinAccount(token.userId, adapterId);
+            } catch {
+              audit('DENY', 'REAUTH_REQUIRED', session.id);
+              return respondTool({
+                content: OPAQUE_ERROR.content.map((item) => ({ ...item })),
+                isError: true,
+              });
+            }
+          }
           const result = await runAdapterTool({
             db: ctx.db,
             now: ctx.now,
@@ -577,8 +637,10 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
             userId: token.userId,
             sessionId: session.id,
             rules,
+            sessionRules: visibleRules,
             transport: ctx.upstream.transport,
             sessionCaps: ctx.sessionCaps.forSession(session.id),
+            ...(accountPin && { accountPin }),
           });
           diagnostics.outcome = result.isError ? 'ADAPTER_ERROR' : 'ADAPTER_OK';
           return respondTool(result);
@@ -587,13 +649,13 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         const status = {
           gateway: { status: 'ok', version: SERVER_INFO.version, mcpUrl: resource },
           auth: { authenticated: true, clientId: token.clientId, scope: token.scope },
-          adapters: adapterStatuses(ctx, token.userId),
+          adapters: statuses,
           session: session
             ? {
                 binding: session.bindingKind,
                 status: session.status,
                 label: session.label,
-                rules: session.rules.map(
+                rules: visibleRules.map(
                   ({ adapterId, selectorType, selector, actions, displayLabel }) => ({
                     adapterId,
                     selectorType,
