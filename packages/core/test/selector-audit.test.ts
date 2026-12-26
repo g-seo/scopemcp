@@ -10,9 +10,12 @@ import {
   runAdapterTool,
   SessionTokenSigner,
   schema,
+  TokenVault,
+  UpstreamTransport,
   validateSelector,
   writeAuditLog,
 } from '../src/index.js';
+import { startMockGoogleUpstream } from './support/mock-google-upstream.js';
 
 const hashOf = (adapterId: string, value: string) =>
   `${adapterId}:sha256:${createHash('sha256').update(value).digest('hex').slice(0, 16)}`;
@@ -176,6 +179,8 @@ describe('writeAuditLog target IDs', () => {
       '0BwwA4oUTeiV1TGRPeTVjaWRDY1E',
       '0AbCdEfGhIjKlUk9PVA',
       '1a_B-c2D3e',
+      '1AllowedAbCdEfGhIjKlMnOpQrStU',
+      'abcdefghij',
     ]) {
       expect(write(id, 'ALLOW', true)?.targetId).toBe(id);
       expect(write(id, 'REVOKED', true)?.targetId).toBe(id);
@@ -188,7 +193,7 @@ describe('writeAuditLog target IDs', () => {
     }
   });
 
-  it('never stores titles, root or real tokens verbatim, even when verified', () => {
+  it('never stores titles, root or token formats verbatim, and hashes unverified bearers', () => {
     const keyring = loadVaultKeyring({ databasePath: ':memory:' });
     const header = Buffer.from('{"alg":"RS256","typ":"JWT"}').toString('base64url');
     const payload = Buffer.from('{"sub":"123"}').toString('base64url');
@@ -197,10 +202,6 @@ describe('writeAuditLog target IDs', () => {
       'root',
       'ROOT',
       new SessionTokenSigner(keyring).sign('u1', randomUUID()),
-      randomBytes(32).toString('base64url'),
-      randomBytes(32).toString('base64url'),
-      randomBytes(16).toString('base64url'),
-      randomBytes(48).toString('base64url'),
       randomBytes(32).toString('hex'),
       `smcp_at_${randomBytes(32).toString('base64url')}`,
       `smcp_rt_${randomBytes(32).toString('base64url')}`,
@@ -212,18 +213,6 @@ describe('writeAuditLog target IDs', () => {
       `${header}.${payload}.`,
       'Q3 Payroll Summary',
     ];
-    // Gateway-style random bearer tokens of every common size (randomToken(bytes)).
-    for (let bytes = 16; bytes <= 64; bytes++) {
-      let token: string;
-      do token = randomBytes(bytes).toString('base64url');
-      while (
-        // Lengths 28 and 44 with a Drive family prefix are indistinguishable from Drive IDs.
-        /^(?:1|0A|0B)/.test(token) &&
-        [28, 44].includes(token.length)
-      );
-      secrets.push(token);
-    }
-    expect(secrets.some((token) => token.length === 54)).toBe(true);
     for (const secret of secrets) {
       for (const decision of decisions) {
         for (const verified of [true, false]) {
@@ -233,6 +222,22 @@ describe('writeAuditLog target IDs', () => {
         }
       }
     }
+    // Random bearer tokens have no recognizable format, so only verification keeps them out:
+    // every unverified, DENY, PENDING or APPROVED entry is hashed. runAdapterTool verifies only
+    // IDs that the upstream returned (see the upstream evidence tests below).
+    const bearers: string[] = [];
+    for (let bytes = 7; bytes <= 64; bytes++)
+      bearers.push(randomBytes(bytes).toString('base64url'));
+    expect(bearers.some((token) => token.length === 16 || token.length === 54)).toBe(true);
+    for (const bearer of bearers) {
+      for (const decision of decisions) {
+        expect(write(bearer, decision, false)?.targetId, bearer).toBe(hashOf('gdrive', bearer));
+      }
+      for (const decision of ['DENY', 'PENDING', 'APPROVED'] as const) {
+        expect(write(bearer, decision, true)?.targetId, bearer).toBe(hashOf('gdrive', bearer));
+      }
+    }
+    secrets.push(...bearers);
     expect(write('Payroll', 'DENY', false, 'notion')?.targetId).toBe(hashOf('notion', 'Payroll'));
     const serialized = JSON.stringify(db.select().from(schema.auditLogs).all());
     for (const secret of secrets) expect(serialized).not.toContain(secret);
@@ -718,7 +723,8 @@ describe('runAdapterTool cross-service masking and audit', () => {
       ['DENY', 'OUT_OF_SCOPE', hashOf('gdrive', DRIVE_DENIED)],
       ['DENY', 'ADAPTER_ERROR', null],
       ['DENY', 'SERIALIZATION_ERROR', hashOf('gdrive', DRIVE_ALLOWED)],
-      ['ALLOW', 'OK', DRIVE_ALLOWED],
+      // The synthetic adapter makes no upstream call, so its targetId is unverified.
+      ['ALLOW', 'OK', hashOf('gdrive', DRIVE_ALLOWED)],
       ['ALLOW', 'OK', hashOf('gdrive', 'Payroll')],
       ['ALLOW', 'OK', null],
       ['ALLOW', 'OK', notionTarget],
@@ -728,3 +734,168 @@ describe('runAdapterTool cross-service masking and audit', () => {
     expect(serialized).not.toContain(DRIVE_DENIED);
   });
 });
+
+describe.each(['HTTP', 'in-process'] as const)(
+  'runAdapterTool audit verification from upstream evidence (%s)',
+  (mode) => {
+    const userId = 'u1';
+    const sessionId = randomUUID();
+    const FILE = '1AllowedAbCdEfGhIjKlMnOpQrStU';
+    const PARENT = '1ParentAbCdEfGhIjKlMnOpQr';
+    const SHARED = '0AbCdEfGhIjKlUk9PVA';
+    const TARGET = '1a_B-c2D3e';
+    const OTHER = '1OtherAbCdEfGhIjKlMnOpQrStUvW';
+    let db: ReturnType<typeof openDatabase>;
+    let google: Awaited<ReturnType<typeof startMockGoogleUpstream>>;
+    let bearer: string;
+
+    beforeEach(async () => {
+      google = await startMockGoogleUpstream({ http: mode === 'HTTP' });
+      google.addFiles(
+        {
+          id: FILE,
+          title: 'Payroll',
+          mimeType: 'application/vnd.google-apps.shortcut',
+          parentId: PARENT,
+          sharedDriveId: SHARED,
+          shortcutDetails: { targetId: TARGET },
+        },
+        { id: OTHER, title: 'Other', mimeType: 'text/plain', parentId: PARENT },
+      );
+      db = openDatabase(':memory:');
+      db.insert(schema.users)
+        .values({ id: userId, email: 'u1@example.com', passwordHash: 'test', createdAt: 1 })
+        .run();
+      const vault = new TokenVault(db, loadVaultKeyring({ databasePath: ':memory:' }));
+      // A bare randomToken(12) bearer that starts with '1', as a Drive ID might.
+      do bearer = randomBytes(12).toString('base64url');
+      while (!bearer.startsWith('1'));
+      const tokens = google.issueTokens(undefined, undefined, bearer);
+      vault.saveCredentials(
+        userId,
+        'gdrive',
+        {
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          expiresAt: null,
+          scope: null,
+          mcpEndpoint: google.mcpUrl,
+          resource: null,
+          tokenEndpoint: 'https://oauth2.googleapis.com/token',
+          client: {
+            clientId: google.clientId,
+            clientSecret: google.clientSecret,
+            authMethod: 'client_secret_post',
+          },
+        },
+        1,
+      );
+      transport = new UpstreamTransport({ vault, fetch: google.fetch });
+    });
+    afterEach(async () => {
+      db?.$client.close();
+      await google?.close();
+    });
+    let transport: UpstreamTransport;
+
+    const adapter = (
+      decide: (result: unknown) => string | undefined,
+      calls: Record<string, unknown>[] = [{ fileId: FILE }],
+    ): ScopeAdapter => ({
+      manifest: {
+        id: 'gdrive',
+        displayName: 'gdrive',
+        upstreamEndpoint: 'https://drivemcp.googleapis.com/mcp/v1',
+        authSpec: { kind: 'oauth2_gcp', scopes: [] },
+        selectorSchema: { type: 'object' },
+        exposedTools: [
+          {
+            name: 'gdrive_read',
+            description: 'read',
+            action: 'read',
+            inputSchema: { type: 'object' },
+            requiredUpstreamTools: ['get_file_metadata'],
+          },
+        ],
+        upstreamAllowlist: [{ upstreamName: 'get_file_metadata', action: 'read' }],
+      },
+      browseScope: async () => {
+        throw new Error('unused');
+      },
+      async executeTool({ upstream }) {
+        let last: unknown;
+        for (const args of calls) {
+          try {
+            last = await upstream.invoke('get_file_metadata', args);
+          } catch {
+            last = undefined;
+          }
+        }
+        return {
+          decision: 'ALLOW',
+          reasonCode: 'OK',
+          sanitizedPayload: 'ok',
+          targetId: decide(last),
+        };
+      },
+    });
+    async function audit(scope: ScopeAdapter) {
+      const result = await runAdapterTool({
+        db,
+        now: () => 1,
+        adapter: scope,
+        toolName: 'gdrive_read',
+        args: {},
+        userId,
+        sessionId,
+        rules: [
+          {
+            id: randomUUID(),
+            sessionId,
+            adapterId: 'gdrive',
+            selectorType: 'hierarchy',
+            selector: { resourceId: PARENT },
+            actions: ['read'],
+            displayLabel: 'x',
+          },
+        ],
+        sessionRules: [],
+        transport,
+        sessionCaps: { has: async () => false, grant: async () => {} },
+      });
+      expect(result.isError).toBe(false);
+      return db.select().from(schema.auditLogs).all().at(-1)?.targetId;
+    }
+
+    it.each(['structured', 'text'] as const)(
+      'keeps IDs that the upstream returned verbatim (%s)',
+      async (responseMode) => {
+        google.responseMode = responseMode;
+        for (const id of [FILE, PARENT, SHARED, TARGET]) {
+          expect(await audit(adapter(() => id)), id).toBe(id);
+        }
+      },
+    );
+
+    it('hashes a bearer token or an ID the upstream did not return in this call', async () => {
+      expect(google.counts.initialize).toBe(0);
+      for (const id of [bearer, OTHER, 'Payroll', '1NeverSeenAbCdEfGhIjKlMnOpQ']) {
+        expect(await audit(adapter(() => id)), id).toBe(hashOf('gdrive', id));
+      }
+      expect(google.toolCalls.map(({ token }) => token)).toContain(bearer);
+      // A requested fileId is only an argument, not evidence.
+      expect(
+        await audit(adapter(() => OTHER, [{ fileId: FILE }, { fileId: 'missing-id-123' }])),
+      ).toBe(hashOf('gdrive', OTHER));
+      expect(await audit(adapter(() => 'missing-id-123', [{ fileId: 'missing-id-123' }]))).toBe(
+        hashOf('gdrive', 'missing-id-123'),
+      );
+      // Evidence does not carry over from an earlier call.
+      expect(await audit(adapter(() => FILE))).toBe(FILE);
+      expect(await audit(adapter(() => FILE, []))).toBe(hashOf('gdrive', FILE));
+      const serialized = JSON.stringify(db.select().from(schema.auditLogs).all());
+      expect(serialized).not.toContain(bearer);
+      expect(serialized).not.toContain('Payroll');
+    });
+  },
+);

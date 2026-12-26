@@ -152,9 +152,14 @@ export async function startMockGoogleUpstream({
       return `${signingInput}.${signature.toString('base64url')}`;
     },
     /** Issues tokens directly, for seeding stored credentials. */
-    issueTokens(sub?: string, client = clientId): { accessToken: string; refreshToken: string } {
+    issueTokens(
+      sub?: string,
+      client = clientId,
+      /** A specific access token to issue, such as a bare random bearer token. */
+      access?: string,
+    ): { accessToken: string; refreshToken: string } {
       const grant: Grant = { clientId: client, sub: sub ?? mock.subject, accessTokens: new Set() };
-      const accessToken = `ya29.mock-${randomUUID()}`;
+      const accessToken = access ?? `ya29.mock-${randomUUID()}`;
       const refreshToken = `1//mock-${randomUUID()}`;
       grant.accessTokens.add(accessToken);
       accessTokens.set(accessToken, grant);

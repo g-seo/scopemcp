@@ -26,16 +26,11 @@ export const OPAQUE_ERROR = {
 } as const;
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-/**
- * Google Drive ID shapes that may be stored verbatim once verified. Random bearer tokens are
- * base64url too, so the shape alone cannot tell them apart. Short IDs (10 to 21 characters,
- * below a 128-bit credential such as randomToken(16)) are accepted. Longer values must match a
- * known Drive ID family: shared drives start with 0A, legacy files with 0B, and current
- * files, folders and documents start with 1 and are 33 or 44 characters long.
- */
-const SHORT_DRIVE_ID = /^[A-Za-z0-9_-]{10,21}$/;
-const LONG_DRIVE_ID =
-  /^(?:1[A-Za-z0-9_-]{32}|1[A-Za-z0-9_-]{43}|0B[A-Za-z0-9_-]{26}|0A[A-Za-z0-9_-]{17}|0A[A-Za-z0-9_-]{42})$/;
+/** Selector-valid non-UUID ID shape, such as a Google Drive file, folder or shared drive ID. */
+const VERBATIM_ID = /^[A-Za-z0-9_-]{10,128}$/;
+/** Keys under which an upstream response names a resource ID (Drive MCP metadata and results). */
+const UPSTREAM_ID_KEYS = new Set(['id', 'fileId', 'parentId', 'sharedDriveId', 'targetId']);
+const MAX_OBSERVED_IDS = 10_000;
 
 /** Recognizable credential formats that must never be stored verbatim, even when verified. */
 function isTokenLike(value: string): boolean {
@@ -51,19 +46,44 @@ function isTokenLike(value: string): boolean {
   );
 }
 
-/** Whether a non-UUID target may be stored verbatim: a verified, non-token Drive ID shape. */
-function isVerbatimDriveId(value: string): boolean {
-  return (
-    (SHORT_DRIVE_ID.test(value) || LONG_DRIVE_ID.test(value)) &&
-    /[0-9]/.test(value) &&
-    /[A-Za-z]/.test(value) &&
-    !isTokenLike(value)
-  );
+/** Whether a verified non-UUID target may be stored verbatim: an ID shape, not a token. */
+function isVerbatimId(value: string): boolean {
+  return VERBATIM_ID.test(value) && !isTokenLike(value);
+}
+
+/**
+ * Records every ID that a successful upstream response names under UPSTREAM_ID_KEYS, including
+ * inside JSON text content. This is the live evidence that verifies an adapter's targetId: a
+ * bearer token or a title never appears there, whatever its shape.
+ */
+function collectUpstreamIds(value: unknown, ids: Set<string>, depth = 0): void {
+  if (depth > 32 || ids.size >= MAX_OBSERVED_IDS) return;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (depth > 0 && (text.startsWith('{') || text.startsWith('['))) {
+      try {
+        collectUpstreamIds(JSON.parse(text), ids, depth + 1);
+      } catch {
+        // Not JSON; plain text never verifies an ID.
+      }
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectUpstreamIds(item, ids, depth + 1);
+    return;
+  }
+  if (value === null || typeof value !== 'object') return;
+  for (const [key, item] of Object.entries(value)) {
+    if (UPSTREAM_ID_KEYS.has(key) && typeof item === 'string') ids.add(item);
+    else if (key === 'text' || typeof item === 'object') collectUpstreamIds(item, ids, depth + 1);
+  }
 }
 
 /**
  * Audit logs keep UUIDs as before. Other targets are stored verbatim only when the caller verified
- * them (live ALLOW or a revoked rule) and they look like Drive IDs, not titles or tokens (D8).
+ * them (a live ALLOW backed by upstream evidence, or a revoked stored rule) and they have a
+ * selector-valid ID shape that is not 'root' or a known token format (D8).
  * Everything else becomes a non-reversible '<adapterId>:sha256:<16hex>' reference.
  */
 export function auditTargetId(
@@ -74,7 +94,7 @@ export function auditTargetId(
 ): string | null {
   if (targetId === null || targetId === undefined || targetId === '') return null;
   if (UUID.test(targetId)) return targetId;
-  if (verified && (decision === 'ALLOW' || decision === 'REVOKED') && isVerbatimDriveId(targetId)) {
+  if (verified && (decision === 'ALLOW' || decision === 'REVOKED') && isVerbatimId(targetId)) {
     return targetId;
   }
   return `${adapterId}:sha256:${createHash('sha256').update(targetId).digest('hex').slice(0, 16)}`;
@@ -157,10 +177,19 @@ export async function runAdapterTool({
   let reasonCode = spec ? 'ACTION_NOT_ALLOWED' : 'UNKNOWN_TOOL';
   let targetId: string | null | undefined;
   let text: string | undefined;
+  /** IDs named by successful upstream responses during this call only. */
+  const observedIds = new Set<string>();
 
   if (spec && allowedActions.includes(spec.action)) {
     try {
-      const upstream = createScopedUpstreamInvoker({ adapter, userId, allowedActions, transport });
+      const scoped = createScopedUpstreamInvoker({ adapter, userId, allowedActions, transport });
+      const upstream: typeof scoped = {
+        async invoke(name, upstreamArgs) {
+          const result = await scoped.invoke(name, upstreamArgs);
+          collectUpstreamIds(result, observedIds);
+          return result;
+        },
+      };
       const outcome = await adapter.executeTool({
         toolName,
         args,
@@ -210,8 +239,10 @@ export async function runAdapterTool({
     decision: text === undefined ? 'DENY' : 'ALLOW',
     reasonCode,
     targetId,
-    // Only a live ALLOW whose payload was delivered verifies an adapter-normalized target.
-    targetIdVerified: text !== undefined && typeof targetId === 'string',
+    // A target is verified only by a delivered ALLOW whose exact ID a successful upstream
+    // response named during this call; the adapter's word or the request arguments are not enough.
+    targetIdVerified:
+      text !== undefined && typeof targetId === 'string' && observedIds.has(targetId),
     latencyMs: Math.round(performance.now() - started),
   });
   return text === undefined
