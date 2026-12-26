@@ -233,6 +233,14 @@ describe.each(['HTTP', 'in-process'] as const)('UpstreamConnector oauth2_gcp (%s
     ['unavailable keys', () => ({ jwksStatus: 503 })],
     ['malformed JWT', () => ({ rawIdToken: 'not.a.jwt.value' })],
     ['non-JSON JWT', () => ({ rawIdToken: 'eyJ.e30.c2ln' })],
+    ['future nbf', () => ({ idTokenClaims: { nbf: 1_800_000_600 } })],
+    ['string nbf', () => ({ idTokenClaims: { nbf: '1799999000' } })],
+    ['future iat', () => ({ idTokenClaims: { iat: 1_800_000_600 } })],
+    ['string iat', () => ({ idTokenClaims: { iat: '1799999000' } })],
+    ['non-string audience entry', () => ({ idTokenClaims: { aud: [google.clientId, 42] } })],
+    ['empty audience array', () => ({ idTokenClaims: { aud: [], azp: undefined } })],
+    ['numeric azp', () => ({ idTokenClaims: { azp: 42 } })],
+    ['array issuer', () => ({ idTokenClaims: { iss: ['https://accounts.google.com'] } })],
   ])('rejects an ID token with %s and keeps the previous credential', async (_, override) => {
     await connect();
     const previous = stored()?.version;
@@ -244,6 +252,17 @@ describe.each(['HTTP', 'in-process'] as const)('UpstreamConnector oauth2_gcp (%s
     expect(text).not.toContain(String(google.lastTokens?.access_token));
     expect(stored()?.version).toBe(previous);
     expect(db.select().from(schema.upstreamOauthStates).all()).toHaveLength(0);
+  });
+
+  it('accepts past nbf/iat, a bare issuer and a single-entry audience array', async () => {
+    google.idTokenClaims = {
+      nbf: 1_799_999_000,
+      iat: 1_799_999_000,
+      iss: 'accounts.google.com',
+      aud: [google.clientId],
+    };
+    await expect(connect()).resolves.toEqual({ accountChanged: true });
+    expect(stored()?.credentials.accountKeyHash).toBe(sha256(google.subject));
   });
 
   it('rejects forged, foreign, expired and replayed states', async () => {

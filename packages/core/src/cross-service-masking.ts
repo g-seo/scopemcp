@@ -183,24 +183,48 @@ function isDisallowed(raw: string, services: readonly Service[], grants: CrossSe
   return !ids || ids.some((id) => !grants.notion.has(id));
 }
 
+/** Built from DRIVE_HOSTS so the quick mention check covers every host serviceOf recognizes. */
+const DRIVE_MENTION = new RegExp(
+  [...DRIVE_HOSTS].map((host) => host.replace(/\./g, '\\.')).join('|'),
+  'i',
+);
+const NOTION_MENTION = /(?:^|[^a-z0-9-]|\.)notion\.(?:so|com|site)\b/i;
+
 function mentionsMaskedService(value: string, services: readonly Service[]): boolean {
   const text = safeDecode(decodeEntities(value));
-  if (services.includes('gdrive') && /(?:drive|docs|sheets|slides)\.google\.com/i.test(text)) {
-    return true;
-  }
-  return services.includes('notion') && /(?:^|[^a-z0-9-]|\.)notion\.(?:so|com|site)\b/i.test(text);
+  if (services.includes('gdrive') && DRIVE_MENTION.test(text)) return true;
+  return services.includes('notion') && NOTION_MENTION.test(text);
 }
 
 const MARKDOWN_LINK =
   /!?\[((?:[^[\]\\]|\\.|\[(?:[^[\]\\]|\\.){0,512}\]){0,2048})\]\(\s*(<[^>]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
-const MARKDOWN_DEFINITION = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*(<[^>\n]*>|\S+)[^\n]*$/gm;
-// Bounded so that unclosed tags or brackets cannot make a scan quadratic.
-const HTML_ANCHOR = /<a\b[^>]{0,4096}>[\s\S]{0,16384}?<\/a\s*>/gi;
-const HTML_TAG = /<[a-z][a-z0-9-]{0,64}\b[^>]{0,4096}>/gi;
+const MARKDOWN_DEFINITION =
+  /^[ \t]{0,3}\[((?:[^[\]\\\n]|\\.){1,999})\]:[ \t]*(<[^>\n]*>|\S+)[^\n]*$/gm;
+/** Full [text][ref], collapsed [ref][] and shortcut [ref] reference links. */
+const MARKDOWN_REFERENCE =
+  /!?\[((?:[^[\]\\]|\\.){0,999})\](?:[ \t]*\n?[ \t]*\[((?:[^[\]\\]|\\.){0,999})\])?(?![(:])/g;
+// Quoted attribute values may contain '>', so they are matched as a whole. A tag body stops at
+// an unquoted '<' and an anchor label at the next '<a', so overlapping attempts on unclosed
+// markup do not rescan the same text and the scan stays linear.
+const TAG_BODY = `(?:[^<>"']|"[^"]{0,4096}"|'[^']{0,4096}'){0,4096}`;
+const HTML_ANCHOR = new RegExp(
+  `<a\\b(${TAG_BODY})>(?:(?!<a\\b)[\\s\\S]){0,16384}?<\\/a\\s*>`,
+  'gi',
+);
+const HTML_TAG = new RegExp(`<[a-z][a-z0-9-]{0,64}\\b${TAG_BODY}>`, 'gi');
 const ATTRIBUTE = /[\s/]([^\s=/>]+)\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)/g;
+/**
+ * Bare URLs stop at characters that are not valid in a URL (RFC 3986), such as '|' in a Markdown
+ * table, and before another scheme, so that adjacent URLs are judged separately.
+ */
 const BARE_URL =
-  /(?<![A-Za-z0-9+.-])(?:[a-z][a-z0-9+.-]{0,31}:\/\/|\/\/)?(?:[^\s/?#<>"'`@[\]()]{1,256}@)?(?:[a-z0-9-]+\.)+[a-z]{2,}\.?(?::\d+)?(?:[/?#][^\s<>"'`]*)?/gi;
+  /(?<![A-Za-z0-9+.-])(?:[a-z][a-z0-9+.-]{0,31}:\/\/|\/\/)?(?:[^\s/?#<>"'`@[\]()|{}^\\]{1,256}@)?(?:[a-z0-9-]+\.)+[a-z]{2,}\.?(?::\d+)?(?:[/?#](?:(?![a-z][a-z0-9+.-]{0,31}:\/\/)[A-Za-z0-9\-._~:/?#@!$&()*+,;=%])*)?/gi;
 const TRAILING = /[.,;:!?)\]}*>]+$/;
+
+/** CommonMark reference labels match case-insensitively with collapsed whitespace. */
+function referenceKey(label: string): string {
+  return label.trim().replace(/\s+/g, ' ').toLowerCase();
+}
 
 function maskTag(tag: string, services: readonly Service[], grants: CrossServiceGrants): boolean {
   for (const [, , quoted = ''] of tag.matchAll(ATTRIBUTE)) {
@@ -217,14 +241,27 @@ export function maskCrossServiceText(
   grants: CrossServiceGrants,
 ): string {
   if (!services.length || !mentionsMaskedService(text, services)) return text;
-  let output = text.replace(HTML_ANCHOR, (anchor) =>
-    maskTag(anchor.slice(0, anchor.indexOf('>') + 1), services, grants) ? MASKED : anchor,
+  let output = text.replace(HTML_ANCHOR, (anchor, attributes: string) =>
+    maskTag(` ${attributes}`, services, grants) ? MASKED : anchor,
   );
   output = output.replace(HTML_TAG, (tag) => (maskTag(tag, services, grants) ? MASKED : tag));
   output = output.replace(MARKDOWN_LINK, (link, _label: string, destination: string) =>
     isDisallowed(destination.replace(/^<|>$/g, ''), services, grants) ? MASKED : link,
   );
-  output = output.replace(MARKDOWN_DEFINITION, (line, destination: string) =>
+  // A reference link takes its destination from a definition elsewhere in the text, so mask
+  // every link that uses a disallowed definition, including its label, then the definition.
+  const deniedReferences = new Set<string>();
+  for (const [, label = '', destination = ''] of output.matchAll(MARKDOWN_DEFINITION)) {
+    if (isDisallowed(destination.replace(/^<|>$/g, ''), services, grants)) {
+      deniedReferences.add(referenceKey(label));
+    }
+  }
+  if (deniedReferences.size) {
+    output = output.replace(MARKDOWN_REFERENCE, (link, text: string, reference?: string) =>
+      deniedReferences.has(referenceKey(reference ? reference : text)) ? MASKED : link,
+    );
+  }
+  output = output.replace(MARKDOWN_DEFINITION, (line, _label: string, destination: string) =>
     isDisallowed(destination.replace(/^<|>$/g, ''), services, grants) ? MASKED : line,
   );
   output = output.replace(BARE_URL, (candidate: string) => {

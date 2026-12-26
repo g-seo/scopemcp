@@ -170,7 +170,13 @@ describe('writeAuditLog target IDs', () => {
   });
 
   it('stores verified mixed-case Drive IDs verbatim only for ALLOW and REVOKED', () => {
-    for (const id of ['1AbCdEfGhIjKlMnOpQrStUvWxYz012345', '0AbCdEfGhIjKlUk9PVA']) {
+    for (const id of [
+      '1AbCdEfGhIjKlMnOpQrStUvWxYz012345',
+      '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms',
+      '0BwwA4oUTeiV1TGRPeTVjaWRDY1E',
+      '0AbCdEfGhIjKlUk9PVA',
+      '1a_B-c2D3e',
+    ]) {
       expect(write(id, 'ALLOW', true)?.targetId).toBe(id);
       expect(write(id, 'REVOKED', true)?.targetId).toBe(id);
       expect(write(id, 'ALLOW')?.targetId).toBe(hashOf('gdrive', id));
@@ -206,6 +212,18 @@ describe('writeAuditLog target IDs', () => {
       `${header}.${payload}.`,
       'Q3 Payroll Summary',
     ];
+    // Gateway-style random bearer tokens of every common size (randomToken(bytes)).
+    for (let bytes = 16; bytes <= 64; bytes++) {
+      let token: string;
+      do token = randomBytes(bytes).toString('base64url');
+      while (
+        // Lengths 28 and 44 with a Drive family prefix are indistinguishable from Drive IDs.
+        /^(?:1|0A|0B)/.test(token) &&
+        [28, 44].includes(token.length)
+      );
+      secrets.push(token);
+    }
+    expect(secrets.some((token) => token.length === 54)).toBe(true);
     for (const secret of secrets) {
       for (const decision of decisions) {
         for (const verified of [true, false]) {
@@ -233,8 +251,8 @@ const NOTION_ALLOWED = '1f2e3d4c-5b6a-4789-8abc-def012345678';
 const NOTION_ALLOWED_COMPACT = NOTION_ALLOWED.replace(/-/g, '');
 const NOTION_DENIED = '9a8b7c6d5e4f40312a1b2c3d4e5f6a7b';
 const NOTION_CHILD = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
-const DRIVE_ALLOWED = '1AllowedAbCdEfGhIjKlMnOpQrStU';
-const DRIVE_DENIED = '1DeniedAbCdEfGhIjKlMnOpQrStUv';
+const DRIVE_ALLOWED = '1AllowedAbCdEfGhIjKlMnOpQrStUvWxy';
+const DRIVE_DENIED = '1DeniedAbCdEfGhIjKlMnOpQrStUvWxYz';
 const DRIVE_WRITE_ONLY = '1WriteOnlyAbCdEfGhIjKlMnOpQrS';
 const DRIVE_FOREIGN = '1ForeignAbCdEfGhIjKlMnOpQrStU';
 
@@ -493,11 +511,95 @@ describe('runAdapterTool cross-service masking and audit', () => {
     }
   });
 
+  it('masks every recognized Drive host, even when it is the only reference', async () => {
+    for (const url of [
+      `https://drive.usercontent.google.com/download?id=${DRIVE_DENIED}`,
+      `https://drive.google.com/file/d/${DRIVE_DENIED}/view`,
+      `https://docs.google.com/document/d/${DRIVE_DENIED}/edit`,
+      `https://sheets.google.com/spreadsheets/d/${DRIVE_DENIED}/edit`,
+      `https://slides.google.com/presentation/d/${DRIVE_DENIED}/edit`,
+    ]) {
+      const { text } = await run(notion, `[Payroll](${url})`);
+      expect(text, url).toBe(MASKED);
+      expect((await run(notion, `see ${url}`)).text, url).toBe(`see ${MASKED}`);
+    }
+    const allowed = `https://drive.usercontent.google.com/download?id=${DRIVE_ALLOWED}`;
+    expect((await run(notion, `[Ok](${allowed})`)).text).toBe(`[Ok](${allowed})`);
+  });
+
+  it.each([
+    ['notion', `https://drive.google.com/file/d/${DRIVE_DENIED}/view`],
+    ['gdrive', `https://www.notion.so/Secret-${NOTION_DENIED}`],
+  ] as const)('masks reference-style links and their labels in %s output', async (id, url) => {
+    const adapter = id === 'notion' ? notion : gdrive;
+    for (const usage of ['[Payroll][r]', '[Payroll] [r]', '[r][]', '[r]', '![Payroll][R]']) {
+      const label = usage.includes('Payroll') ? 'Payroll' : 'r';
+      const payload = `Intro ${usage.replace(/\br\b/, label === 'r' ? 'Payroll' : 'r')} end\n\n[${
+        label === 'r' ? 'Payroll' : 'r'
+      }]: ${url} "Title"\n`;
+      const { text } = await run(adapter, payload);
+      expect(text, payload).not.toContain('Payroll');
+      expect(text, payload).not.toContain(url);
+      expect(text, payload).toContain('Intro ');
+    }
+    // References to unrelated or allowed definitions keep their labels.
+    const ok = `https://example.com/x`;
+    expect((await run(adapter, `[Kept][k]\n\n[k]: ${ok}\n`)).text).toBe(
+      `[Kept][k]\n\n[k]: ${ok}\n`,
+    );
+  });
+
+  it.each([
+    ['notion', `https://drive.google.com/file/d/${DRIVE_DENIED}/view`],
+    ['gdrive', `https://www.notion.so/Secret-${NOTION_DENIED}`],
+  ] as const)('masks HTML anchors whose attributes contain ">" in %s output', async (id, url) => {
+    const adapter = id === 'notion' ? notion : gdrive;
+    for (const anchor of [
+      `<a title="Q4 > Q3" href="${url}">Payroll</a>`,
+      `<a title='a>b' href='${url}' data-x="1>0">Payroll</a>`,
+      `<a href="${url}" title="Q4 > Q3">Payroll</a>`,
+    ]) {
+      const { text } = await run(adapter, `before ${anchor} after`);
+      expect(text, anchor).toBe(`before ${MASKED} after`);
+    }
+  });
+
+  it.each([
+    [
+      'notion',
+      `https://drive.google.com/file/d/${DRIVE_DENIED}/view`,
+      `https://drive.google.com/file/d/${DRIVE_ALLOWED}/view`,
+    ],
+    [
+      'gdrive',
+      `https://www.notion.so/Secret-${NOTION_DENIED}`,
+      `https://www.notion.so/Roadmap-${NOTION_ALLOWED_COMPACT}`,
+    ],
+  ] as const)(
+    'masks only the denied cell of a Markdown table in %s output',
+    async (id, denied, allowed) => {
+      const adapter = id === 'notion' ? notion : gdrive;
+      expect((await run(adapter, `|${denied}|Summary|${allowed}|`)).text).toBe(
+        `|${MASKED}|Summary|${allowed}|`,
+      );
+      expect((await run(adapter, `${denied}{x}${allowed}^y\\z`)).text).toBe(
+        `${MASKED}{x}${allowed}^y\\z`,
+      );
+      // A second URL glued to the first is judged on its own.
+      expect((await run(adapter, `${allowed},${denied}`)).text).toBe(`${allowed},${MASKED}`);
+    },
+  );
+
   it('masks large and adversarial payloads in linear time', async () => {
     const denied = `https://drive.google.com/file/d/${DRIVE_DENIED}`;
     const payload = [
       randomBytes(600_000).toString('base64'),
       '<a href="x" '.repeat(5_000),
+      '<a title="'.repeat(5_000),
+      "<a b='>".repeat(5_000),
+      '[x]\n'.repeat(5_000),
+      `[r]: https://drive.google.com/file/d/${DRIVE_DENIED}\n`,
+      'https://example.com/a,'.repeat(5_000),
       '['.repeat(20_000),
       'a.'.repeat(50_000),
       `tail [Secret](${denied})`,

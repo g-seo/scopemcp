@@ -26,10 +26,16 @@ export const OPAQUE_ERROR = {
 } as const;
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-/** Case-sensitive Google Drive file, folder and shared drive ID shape. */
-const DRIVE_ID = /^[A-Za-z0-9_-]{19,128}$/;
-/** Lengths of unpadded base64url encodings of 16, 32, 48 and 64 random bytes. */
-const RANDOM_TOKEN_LENGTHS = new Set([22, 43, 64, 86]);
+/**
+ * Google Drive ID shapes that may be stored verbatim once verified. Random bearer tokens are
+ * base64url too, so the shape alone cannot tell them apart. Short IDs (10 to 21 characters,
+ * below a 128-bit credential such as randomToken(16)) are accepted. Longer values must match a
+ * known Drive ID family: shared drives start with 0A, legacy files with 0B, and current
+ * files, folders and documents start with 1 and are 33 or 44 characters long.
+ */
+const SHORT_DRIVE_ID = /^[A-Za-z0-9_-]{10,21}$/;
+const LONG_DRIVE_ID =
+  /^(?:1[A-Za-z0-9_-]{32}|1[A-Za-z0-9_-]{43}|0B[A-Za-z0-9_-]{26}|0A[A-Za-z0-9_-]{17}|0A[A-Za-z0-9_-]{42})$/;
 
 /** Recognizable credential formats that must never be stored verbatim, even when verified. */
 function isTokenLike(value: string): boolean {
@@ -39,17 +45,19 @@ function isTokenLike(value: string): boolean {
     /^smcp_(?:at|rt|cs)_/i.test(value) ||
     /^ya29/i.test(value) ||
     /^1\/\//.test(value) ||
-    /^eyJ[A-Za-z0-9_-]*\./.test(value) ||
-    /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.test(value) ||
-    /^[a-f0-9]{32,}$/i.test(value) ||
-    RANDOM_TOKEN_LENGTHS.has(value.length)
+    /^eyJ/.test(value) ||
+    value.includes('.') ||
+    /^[a-f0-9]{32,}$/i.test(value)
   );
 }
 
 /** Whether a non-UUID target may be stored verbatim: a verified, non-token Drive ID shape. */
 function isVerbatimDriveId(value: string): boolean {
   return (
-    DRIVE_ID.test(value) && /[0-9]/.test(value) && /[A-Za-z]/.test(value) && !isTokenLike(value)
+    (SHORT_DRIVE_ID.test(value) || LONG_DRIVE_ID.test(value)) &&
+    /[0-9]/.test(value) &&
+    /[A-Za-z]/.test(value) &&
+    !isTokenLike(value)
   );
 }
 

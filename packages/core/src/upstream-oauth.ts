@@ -27,6 +27,9 @@ export const GOOGLE_OAUTH = Object.freeze({
   scopes: Object.freeze(['https://www.googleapis.com/auth/drive.readonly', 'openid']),
 });
 
+/** Clock skew tolerated for ID token nbf and iat, in seconds. */
+const ID_TOKEN_SKEW_S = 60;
+
 export type UpstreamAuthorization =
   { kind: 'oauth21_dcr' } | { kind: 'oauth2_gcp'; clientId: string; clientSecret: string };
 
@@ -502,17 +505,24 @@ export class UpstreamConnector {
       ) {
         throw new UpstreamIdentityError();
       }
-      const { iss, aud, azp, exp, sub } = claims;
-      const audiences = typeof aud === 'string' ? [aud] : Array.isArray(aud) ? aud : [];
+      const { iss, aud, azp, exp, nbf, iat, sub } = claims;
+      const nowSeconds = this.now() / 1000;
+      const audiences = typeof aud === 'string' ? [aud] : Array.isArray(aud) ? aud : null;
+      const time = (value: unknown) => typeof value === 'number' && Number.isFinite(value);
       if (
         typeof iss !== 'string' ||
         !GOOGLE_OAUTH.issuers.includes(iss) ||
+        // Every audience must be a non-empty string, and one of them must be this client.
+        !audiences ||
+        !audiences.every((entry) => typeof entry === 'string' && entry) ||
         !audiences.includes(clientId) ||
         (azp !== undefined && azp !== clientId) ||
         (audiences.length > 1 && azp !== clientId) ||
-        typeof exp !== 'number' ||
-        !Number.isFinite(exp) ||
-        exp * 1000 <= this.now() ||
+        !time(exp) ||
+        (exp as number) <= nowSeconds ||
+        // A token that is not yet valid, or issued in the future, is never accepted.
+        (nbf !== undefined && (!time(nbf) || (nbf as number) > nowSeconds + ID_TOKEN_SKEW_S)) ||
+        (iat !== undefined && (!time(iat) || (iat as number) > nowSeconds + ID_TOKEN_SKEW_S)) ||
         typeof sub !== 'string' ||
         !sub ||
         sub.length > 255
