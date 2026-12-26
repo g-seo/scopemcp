@@ -52,6 +52,10 @@ const UPPER_UUID = 'ABCDEF01-2345-4789-ABCD-EF0123456789';
 const SHARED_ID = NOTION_A;
 const SHORT = 'Ab3xY';
 const TITLE = 'PrivatePayrollTitle';
+const PADDED_JSON = Buffer.from('{ "sub": "test-user" }').toString('base64url');
+const NEWLINE_JSON = Buffer.from('{\n"sub":"x"\n}').toString('base64url');
+const EY_ID = 'eyNoRmAlDrIvEiDaBcDeFg';
+const EW_ID = 'ewNoRmAlDrIvEiDaBcDeFg';
 const BEARER = randomBytes(30).toString('base64url');
 const TRASHED = '1TrAsHeDfIlEaBcDeFgHiJkLmNo';
 const SHORTCUT = '1ShOrTcUtFiLeAbCdEfGhIjKlMn';
@@ -463,6 +467,8 @@ describe.each(ROUTES)('rule saves through $name', (route) => {
       [{ rules: [drive('ya29a0AfH6SMBxLongToken')] }, 400, 'invalid_selector'],
       [{ rules: [drive('scp_session_token_value')] }, 400, 'invalid_selector'],
       [{ rules: [drive('a'.repeat(129))] }, 400, 'invalid_selector'],
+      [{ rules: [drive(PADDED_JSON)] }, 400, 'invalid_selector'],
+      [{ rules: [drive(NEWLINE_JSON)] }, 400, 'invalid_selector'],
       [{ rules: [{ selector: drive(DOC).selector }] }, 400, 'invalid_request'],
       [{ rules: [{ ...drive(DOC), adapterId: 'dropbox' }] }, 400, 'invalid_request'],
       [{ adapterId: 'notion', rules: [drive(DOC)] }, 400, 'invalid_request'],
@@ -505,7 +511,7 @@ describe.each(ROUTES)('rule saves through $name', (route) => {
       400,
       'resource_unverified',
     ]);
-    const syntaxOnly = 13;
+    const syntaxOnly = 15;
     for (const [index, [body, status, error]] of cases.entries()) {
       const before = tableSnapshot();
       const calls = google.toolCalls.length;
@@ -1023,6 +1029,89 @@ describe('consistency with concurrent revocation', () => {
 });
 
 describe('audit logs', () => {
+  it('treats base64url JSON objects as token formats in Drive rules and audit logs', async () => {
+    const ids = [EY_ID, EW_ID, PADDED_JSON];
+    google.addFiles(
+      ...ids.map((id) => ({
+        id,
+        title: 'Drive file',
+        mimeType: DOC_MIME,
+        parentId: null,
+        fileContent: 'Drive content',
+      })),
+    );
+    const session = await hostRoute('audit', 'com.anthropic/session', 'anthropic_session').setup();
+    expect(
+      (await session.save({ rules: [notionRule(NOTION_A), drive(EY_ID), drive(EW_ID)] })).status,
+    ).toBe(200);
+    const sessionId = session.sessionId();
+    if (!sessionId) throw new Error('Missing session');
+
+    const rules = sessionRules(sessionId);
+    const calls = google.toolCalls.length;
+    const rejected = await session.save({ rules: [drive(PADDED_JSON)] });
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toEqual({ error: 'invalid_selector' });
+    expect(sessionRules(sessionId)).toEqual(rules);
+    expect(google.toolCalls).toHaveLength(calls);
+
+    app.db
+      .insert(sessionScopeRules)
+      .values({
+        id: 'padded-rule',
+        userId,
+        sessionId,
+        adapterId: 'gdrive',
+        selectorType: 'hierarchy',
+        selector: drive(PADDED_JSON).selector,
+        actions: ['read'],
+        displayLabel: 'seeded',
+        addedVia: 'initial_bind',
+        createdAt: now,
+      })
+      .run();
+
+    for (const id of ids) {
+      expect((await session.call('gdrive_read', { id })).result.isError, id).toBe(false);
+    }
+    for (const id of ids) {
+      const rule = sessionRules(sessionId).find(({ selector }) => selector.resourceId === id);
+      const attempts = dispatcher.googleAttempts();
+      const response = await app.fetch(
+        `/api/sessions/${sessionId}/rules/${rule?.id}/revoke`,
+        human(admin),
+      );
+      expect(response.status, id).toBe(200);
+      if (id === PADDED_JSON) expect(dispatcher.googleAttempts()).toBe(attempts);
+    }
+    expect(sessionRules(sessionId).map(({ adapterId }) => adapterId)).toEqual(['notion']);
+
+    const rows = app.db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.userId, userId))
+      .orderBy(auditLogs.id)
+      .all();
+    const allowed = rows.filter(
+      ({ tool, decision }) => tool === 'gdrive_read' && decision === 'ALLOW',
+    );
+    const revoked = rows.filter(
+      ({ tool, decision }) => tool === 'scope_revoke' && decision === 'REVOKED',
+    );
+    const hashed = allowed[2]?.targetId;
+    expect(hashed).toMatch(/^gdrive:sha256:[0-9a-f]{16}$/);
+    expect(allowed.map(({ targetId }) => targetId)).toEqual([EY_ID, EW_ID, hashed]);
+    expect(revoked.map(({ targetId }) => targetId)).toEqual([EY_ID, EW_ID, hashed]);
+
+    const response = await app.fetch('/api/audit?limit=500', human(admin, { method: 'GET' }));
+    expect(response.status).toBe(200);
+    const api = (await response.json()) as { entries: { id: number; targetId: string | null }[] };
+    for (const row of rows) {
+      expect(api.entries.find(({ id }) => id === row.id)?.targetId).toBe(row.targetId);
+    }
+    expect(JSON.stringify({ rows, api })).not.toContain(PADDED_JSON);
+  });
+
   it('stores verified Drive IDs verbatim only on live ALLOW and live-proven REVOKED', async () => {
     const conversation = 'v1.audit-conversation';
     const callTool = (name: string, args: object) =>

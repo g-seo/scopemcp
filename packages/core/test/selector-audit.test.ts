@@ -4,8 +4,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { notionAdapter } from '../../adapter-notion/src/index.js';
 import {
   ACCESS_DENIED_OR_NOT_FOUND,
+  collectCrossServiceGrants,
+  foreignServices,
   loadVaultKeyring,
   MASKED,
+  maskCrossServiceText,
   openDatabase,
   runAdapterTool,
   SessionTokenSigner,
@@ -19,6 +22,17 @@ import { startMockGoogleUpstream } from './support/mock-google-upstream.js';
 
 const hashOf = (adapterId: string, value: string) =>
   `${adapterId}:sha256:${createHash('sha256').update(value).digest('hex').slice(0, 16)}`;
+
+const encodedJsonIds = [
+  '{ "sub": "test-user" }',
+  '{\n  "sub": "123"\n}',
+  '{\t"alg":"RS256"}',
+  ' {"sub":"1"}',
+  '\r\n{"a":1}',
+  '[{"a":1}]',
+  '\uFEFF{"a":1}',
+].map((value) => Buffer.from(value).toString('base64url'));
+const ordinaryDriveIds = ['eyAbCdEfGhIjKlMnOp', 'ewNoRmAlDrIvEiD123', 'ewoAbCdEfGhIjKlMn'];
 
 const DRIVE_SELECTOR = {
   type: 'object',
@@ -184,6 +198,7 @@ describe('writeAuditLog target IDs', () => {
       // Not JWTs: no dots, and not base64url-encoded JSON.
       'eyJanuary1',
       'eyJ0123456789abcdefXYZ',
+      ...ordinaryDriveIds,
     ]) {
       expect(write(id, 'ALLOW', true)?.targetId).toBe(id);
       expect(write(id, 'REVOKED', true)?.targetId).toBe(id);
@@ -200,6 +215,7 @@ describe('writeAuditLog target IDs', () => {
     const keyring = loadVaultKeyring({ databasePath: ':memory:' });
     const header = Buffer.from('{"alg":"RS256","typ":"JWT"}').toString('base64url');
     const payload = Buffer.from('{"sub":"123"}').toString('base64url');
+    expect(encodedJsonIds[0]).toBe('eyAic3ViIjogInRlc3QtdXNlciIgfQ');
     const secrets = [
       'Payroll',
       'root',
@@ -217,6 +233,7 @@ describe('writeAuditLog target IDs', () => {
       // A single base64url-encoded JSON segment (a JWT header or claims set without dots).
       header,
       payload,
+      ...encodedJsonIds,
       'Q3 Payroll Summary',
     ];
     for (const secret of secrets) {
@@ -399,6 +416,52 @@ describe('runAdapterTool cross-service masking and audit', () => {
       gdrive.calls[0]?.rules.every((r) => r.adapterId === 'gdrive' && r.sessionId === sessionId),
     ).toBe(true);
     expect(gdrive.calls[0]?.rules.map((r) => r.selector.resourceId)).not.toContain(DRIVE_FOREIGN);
+  });
+
+  it('masks Drive path URLs that also carry a query or fragment id', async () => {
+    const a = DRIVE_ALLOWED;
+    const b = DRIVE_DENIED;
+    const file = `https://drive.google.com/file/d/${a}/view`;
+    const services = foreignServices('notion');
+    const grants = collectCrossServiceGrants(sessionRules, sessionId);
+    for (const url of [
+      `${file}?id=${b}`,
+      `${file}#id=${b}`,
+      `${file}?usp=sharing&id=${b}`,
+      `${file}?id=${a}`,
+      `${file}?%69d=${b}`,
+      `${file}?x=1&amp;id=${b}`,
+      `https://docs.google.com/document/d/${a}/edit?id=${b}`,
+      `https://docs.google.com/spreadsheets/d/${a}/edit#id=${b}`,
+      `https://docs.google.com/presentation/d/${a}/edit?id=${b}`,
+      `https://drive.google.com/drive/folders/${a}?id=${b}`,
+      `https://drive.google.com/drive/folders/${a}#id=${b}`,
+      `https://drive.google.com/drive/u/0/folders/${a}?id=${b}`,
+      `https://drive.google.com/open?id=${a}#id=${b}`,
+      `https://drive.google.com/uc?id=${a}#id&id=${b}`,
+      `https://drive.google.com/download?id=${a}&x=%26id%3D${b}`,
+    ]) {
+      for (const link of [
+        url,
+        `[Ambiguous label](${url})`,
+        `<a href="${url}">Ambiguous label</a>`,
+      ]) {
+        const text = `a ${link} b`;
+        expect(maskCrossServiceText(text, services, grants), link).toBe(`a ${MASKED} b`);
+        expect((await run(notion, text)).text, link).toBe(`a ${MASKED} b`);
+      }
+    }
+    for (const url of [
+      file,
+      `${file}?usp=sharing`,
+      `https://docs.google.com/document/d/${a}/edit#heading=h.abc`,
+      `https://drive.google.com/open?id=${a}&usp=sharing`,
+    ]) {
+      for (const link of [url, `[Granted label](${url})`, `<a href="${url}">Granted label</a>`]) {
+        expect(maskCrossServiceText(link, services, grants)).toBe(link);
+        expect((await run(notion, link)).text).toBe(link);
+      }
+    }
   });
 
   it('masks unverified Drive, Docs, Sheets and Slides references in Notion output', async () => {
@@ -1237,7 +1300,8 @@ describe.each(['HTTP', 'in-process'] as const)(
       for (const [id, expected] of [
         ['eyJanuary1', 'eyJanuary1'],
         ['xyJanuary1', 'xyJanuary1'],
-        [claims, hashOf('gdrive', claims)],
+        ...ordinaryDriveIds.map((id) => [id, id] as const),
+        ...[claims, ...encodedJsonIds].map((id) => [id, hashOf('gdrive', id)] as const),
       ] as const) {
         google.toolResult = () => structured(metadata({ id }));
         expect(await audit(adapter(() => id)), id).toBe(expected);

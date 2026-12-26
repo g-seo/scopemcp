@@ -27,6 +27,8 @@ const errors: Record<number, string> = {
   409: '이미 처리되었거나 대화가 비활성 상태입니다.',
   410: '요청이 만료되었습니다.',
 };
+const RESOURCE_UNVERIFIED =
+  'Google Drive에서 대상 항목을 확인할 수 없어 승인하지 못했습니다. 휴지통에 있거나 바로가기이거나 접근할 수 없는 항목일 수 있습니다. 요청은 아직 대기 중입니다.';
 
 export function ApprovalsPage({ id }: { id?: string }) {
   const [csrfToken, setCsrfToken] = useState('');
@@ -59,7 +61,7 @@ export function ApprovalsPage({ id }: { id?: string }) {
     setBusy(true);
     setError('');
     try {
-      const { status, data } = await api<{ status: ApprovalDetail['status'] }>(
+      const { status, data } = await api<{ status?: ApprovalDetail['status']; error?: string }>(
         `${path}/${action}`,
         {
           method: 'POST',
@@ -67,9 +69,14 @@ export function ApprovalsPage({ id }: { id?: string }) {
           body: { csrfNonce: approval.csrfNonce },
         },
       );
-      if (status === 200) setApproval({ ...approval, status: data.status, csrfNonce: undefined });
+      if (status === 200 && data.status)
+        setApproval({ ...approval, status: data.status, csrfNonce: undefined });
       else {
-        setError(errors[status] ?? '승인 요청을 처리할 수 없습니다.');
+        setError(
+          status === 409 && data?.error === 'resource_unverified'
+            ? RESOURCE_UNVERIFIED
+            : (errors[status] ?? '승인 요청을 처리할 수 없습니다.'),
+        );
         if (status === 410) setApproval({ ...approval, status: 'EXPIRED', csrfNonce: undefined });
       }
     } catch {

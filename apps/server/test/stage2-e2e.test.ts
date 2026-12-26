@@ -55,6 +55,7 @@ const N = {
   aRoot: fixtureId(0xa1),
   aChild: fixtureId(0xa2),
   aSide: fixtureId(0xa3),
+  aAmbiguous: fixtureId(0xa4),
   bRoot: fixtureId(0xb1),
   bChild: fixtureId(0xb2),
   outside: fixtureId(0xc1),
@@ -106,6 +107,11 @@ const C = {
   alphaNotionLabel: 'Alpha notion label canary',
   betaNotionLabel: 'Beta notion label canary',
   sideNotionLabel: 'Side notion label canary',
+  ambiguousLabel: 'Ambiguous drive label canary',
+  ambiguousAnchor: 'Ambiguous drive anchor canary',
+  statusDriveLabel: 'Status drive label canary',
+  statusNotionLabel: 'Status notion label canary',
+  grantedDriveStatusLabel: 'Granted drive status label canary',
   reason: 'Private expansion reason canary',
   ruleLabel: 'Private rule label canary',
 };
@@ -331,6 +337,23 @@ beforeEach(async () => {
         `descendant ${driveFile(D.aDeepFile)}`,
       ].join('\n'),
       highlight: `${QUERY} ${C.aNotionSnippet} [${C.betaDriveLabel}](${driveFile(D.bFile)})`,
+    },
+    {
+      id: N.aAmbiguous,
+      type: 'page',
+      title: 'Alpha ambiguous links',
+      parent: N.aRoot,
+      body: [
+        `amb-md [${C.ambiguousLabel}](${driveFile(D.aUnverifiable)}?id=${D.bFile})`,
+        `amb-html <a href="${driveFile(D.aUnverifiable)}?id=${D.bFile}">${C.ambiguousAnchor}</a>`,
+        `amb-bare ${driveFile(D.aUnverifiable)}?id=${D.bFile}`,
+        `amb-frag ${driveFile(D.aUnverifiable)}#id=${D.bFile}`,
+        `amb-docs https://docs.google.com/document/d/${D.aUnverifiable}/edit?id=${D.bFile}`,
+        `amb-sheets https://docs.google.com/spreadsheets/d/${D.aUnverifiable}/edit#id=${D.bFile}`,
+        `amb-slides https://docs.google.com/presentation/d/${D.aUnverifiable}/edit?id=${D.bFile}`,
+        `amb-folder ${driveFolder(D.aRoot)}?id=${D.bFile}`,
+        `clean ${driveFile(D.aUnverifiable)}`,
+      ].join('\n'),
     },
     { id: N.aSide, type: 'page', title: 'Alpha side page', body: 'side body' },
     { id: N.bRoot, type: 'page', title: 'Beta notion root' },
@@ -649,6 +672,95 @@ const driveCallsSince = (index: number) => driveLog.slice(index);
 // --- Tests -----------------------------------------------------------------------------------
 
 describe.each(MODES)('$name mixed Notion + Google Drive sessions', (mode) => {
+  it('masks ambiguous Drive URLs whose query or fragment names another ID', async () => {
+    const { a } = await mode.setup();
+    const result = await a.call('notion_fetch', { id: N.aAmbiguous });
+    expectAllowed(
+      result,
+      'amb-md [masked]',
+      'amb-bare [masked]',
+      'amb-frag [masked]',
+      'amb-docs [masked]',
+      'amb-sheets [masked]',
+      'amb-slides [masked]',
+      'amb-folder [masked]',
+      `clean ${driveFile(D.aUnverifiable)}`,
+    );
+    expectAbsent(result, D.bFile, C.ambiguousLabel, C.ambiguousAnchor);
+  });
+
+  it('masks ungranted and dormant cross-service URLs in scope_status displayLabels', async () => {
+    const { a } = await mode.setup();
+    const driveRoot = driveFolder(D.aRoot);
+    const notionRoot = notionUrl(N.aRoot);
+    const safeTitle = 'Alpha side safe title';
+    const setLabel = (adapterId: string, resourceId: string, displayLabel: string) =>
+      app.db
+        .update(sessionScopeRules)
+        .set({ displayLabel })
+        .where(eq(sessionScopeRules.id, ruleId(a.sessionId, adapterId, resourceId)))
+        .run();
+    setLabel(
+      'notion',
+      N.aRoot,
+      [
+        `Alpha plan [${C.statusDriveLabel}](${driveFile(D.bFile)})`,
+        `<a href="${driveFile(D.outside)}">${C.statusDriveLabel}</a>`,
+        `bare ${driveFile(D.outside)}`,
+        `[${C.grantedDriveStatusLabel}](${driveRoot}) granted ${driveRoot} self ${notionRoot}`,
+      ].join(' '),
+    );
+    setLabel(
+      'gdrive',
+      D.aRoot,
+      `Alpha folder [${C.statusNotionLabel}](${notionUrl(N.outside)}) other ${notionUrl(N.bRoot)} self ${notionRoot}`,
+    );
+    setLabel('notion', N.aSide, safeTitle);
+
+    const expectActiveLabels = async () => {
+      const result = await a.call('scope_status');
+      expectAllowed(
+        result,
+        'Alpha plan [masked] [masked] bare [masked]',
+        'Alpha folder [masked] other [masked]',
+        `[${C.grantedDriveStatusLabel}](${driveRoot}) granted ${driveRoot} self ${notionRoot}`,
+        safeTitle,
+      );
+      expectAbsent(
+        result,
+        C.statusDriveLabel,
+        D.bFile,
+        D.outside,
+        C.statusNotionLabel,
+        compact(N.outside),
+        compact(N.bRoot),
+      );
+    };
+    const expectDormantLabels = async () => {
+      const attempts = dispatcher.googleAttempts();
+      const result = await a.call('scope_status');
+      const session = result.structuredContent?.session as { rules: { adapterId: string }[] };
+      expect(session.rules.map(({ adapterId }) => adapterId)).toEqual(['notion', 'notion']);
+      expectAllowed(
+        result,
+        `Alpha plan [masked] [masked] bare [masked] [masked] granted [masked] self ${notionRoot}`,
+        safeTitle,
+      );
+      expectAbsent(result, D.aRoot, D.aUnverifiable, D.bFile, D.outside, C.grantedDriveStatusLabel);
+      expect(dispatcher.googleAttempts()).toBe(attempts);
+    };
+
+    await expectActiveLabels();
+    app.upstream.vault.markReauthRequired(userId, 'gdrive', now);
+    await expectDormantLabels();
+    expect(await connectDrive(app.fetch, admin, google, 'subject-admin')).toBe(
+      '/ui/?connected=gdrive',
+    );
+    await expectActiveLabels();
+    delete app.upstream.google;
+    await expectDormantLabels();
+  });
+
   it('isolates two concurrent chats across both services, including searches and deep reads', async () => {
     const { a, b } = await mode.setup();
     expect(a.sessionId).not.toBe(b.sessionId);

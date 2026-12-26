@@ -35,14 +35,17 @@ const UPSTREAM_ID_KEYS = new Set(['id', 'fileId', 'parentId', 'sharedDriveId', '
 const MAX_OBSERVED_IDS = 10_000;
 
 /**
- * A JWT has dots (caught below). Without dots, an 'eyJ' prefix is a token format only when the
- * value really is base64url-encoded JSON, such as a lone JWT header or claims segment; an ID that
- * merely starts with 'eyJ' (for example 'eyJanuary1') is not.
+ * A base64url-encoded JSON object or array is a token format, including objects with whitespace
+ * before or after '{'. A non-JSON ID such as 'eyJanuary1' is unaffected.
  */
 function isEncodedJson(value: string): boolean {
-  if (!/^eyJ[A-Za-z0-9_-]+$/.test(value)) return false;
+  if (!/^[A-Za-z0-9_-]+={0,2}$/.test(value)) return false;
+  const text = Buffer.from(value, 'base64url')
+    .toString('utf8')
+    .replace(/^\uFEFF/, '');
+  if (!/^[\t\n\r ]*[{[]/.test(text)) return false;
   try {
-    const decoded: unknown = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+    const decoded: unknown = JSON.parse(text);
     return decoded !== null && typeof decoded === 'object';
   } catch {
     return false;
