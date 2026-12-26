@@ -15,7 +15,16 @@ export type AuthMethodClass = 'none' | 'client_secret_post' | 'client_secret_bas
 export type GrantTypeClass = 'authorization_code' | 'refresh_token' | 'unknown' | null;
 export type RpcMethodClass =
   'server/discover' | 'initialize' | 'ping' | 'tools/list' | 'tools/call' | 'unknown' | null;
-export type KnownMetaKey = typeof ANTHROPIC_SESSION_META_KEY | typeof OPENAI_SESSION_META_KEY;
+const HOST_SESSION_META_KEYS = [ANTHROPIC_SESSION_META_KEY, OPENAI_SESSION_META_KEY] as const;
+// Recognized by presence only. Their values are never logged.
+const KNOWN_META_KEYS = [
+  ...HOST_SESSION_META_KEYS,
+  'io.modelcontextprotocol/protocolVersion',
+  'io.modelcontextprotocol/clientInfo',
+  'io.modelcontextprotocol/clientCapabilities',
+] as const;
+export type HostSessionMetaKey = (typeof HOST_SESSION_META_KEYS)[number];
+export type KnownMetaKey = (typeof KNOWN_META_KEYS)[number];
 
 export type ProtocolEvent =
   | {
@@ -74,7 +83,7 @@ export type ProtocolEvent =
       metaPresent: boolean;
       knownMetaKeys: KnownMetaKey[];
       unknownMetaKeyCount: number;
-      hostSessionKeyHashes: Partial<Record<KnownMetaKey, string>>;
+      hostSessionKeyHashes: Partial<Record<HostSessionMetaKey, string>>;
       mcpSessionIdHash: string | null;
       issuedMcpSessionIdHash?: string;
     };
@@ -104,12 +113,23 @@ export function hashPrefix(raw: string): string {
   return sha256Hex(raw).slice(0, 12);
 }
 
-const KNOWN_META_KEYS: KnownMetaKey[] = [ANTHROPIC_SESSION_META_KEY, OPENAI_SESSION_META_KEY];
 const RPC_METHODS = ['server/discover', 'initialize', 'ping', 'tools/list', 'tools/call'] as const;
 
 export function classifyRpcMethod(method: unknown): RpcMethodClass {
   if (typeof method !== 'string') return null;
   return RPC_METHODS.find((entry) => entry === method) ?? 'unknown';
+}
+
+/**
+ * Returns the matching allowlisted protocol version, 'unknown' for any other declared
+ * value, or undefined when no version was declared.
+ */
+export function classifyProtocolVersion(
+  declared: unknown,
+  supported: readonly string[],
+): string | undefined {
+  if (declared === undefined) return undefined;
+  return supported.find((entry) => entry === declared) ?? 'unknown';
 }
 
 export function classifyResource(
@@ -152,9 +172,10 @@ export function metaSummary(params: unknown) {
       hostSessionKeyHashes: {},
     };
   }
-  const knownMetaKeys = KNOWN_META_KEYS.filter((key) => Object.hasOwn(meta, key));
-  const hostSessionKeyHashes: Partial<Record<KnownMetaKey, string>> = {};
-  for (const key of knownMetaKeys) {
+  const knownMetaKeys: KnownMetaKey[] = KNOWN_META_KEYS.filter((key) => Object.hasOwn(meta, key));
+  const hostSessionKeyHashes: Partial<Record<HostSessionMetaKey, string>> = {};
+  for (const key of HOST_SESSION_META_KEYS) {
+    if (!Object.hasOwn(meta, key)) continue;
     const value = meta[key];
     if (typeof value === 'string' && value.length <= 512 && value.trim()) {
       hostSessionKeyHashes[key] = hashPrefix(value);
