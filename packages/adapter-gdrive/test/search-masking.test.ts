@@ -780,6 +780,10 @@ describe('gdrive_read 0-Leak masking', () => {
       `[Salary forecast ![logo](logo.png)](https://docs.google.com/document/d/${out}/edit (Confidential))`,
       `[Salary forecast ![a](a.png) ![b](b.png)](https://docs.google.com/document/d/${out}/edit "Confidential")`,
       `![Salary forecast ![logo](logo.png)](https://docs.google.com/document/d/${out}/edit "Confidential")`,
+      `[Salary forecast [x](y](https://docs.google.com/document/d/${out}/edit) more`,
+      `[Salary forecast [x](<y](https://docs.google.com/document/d/${out}/edit)>`,
+      `[Salary forecast [x](y "](https://docs.google.com/document/d/${out}/edit) "`,
+      `[Salary forecast [x](y z](https://docs.google.com/document/d/${out}/edit) w)`,
     ])('masks the inline link %s with its whole label and title', async (input) => {
       const { payload, title, serialized } = await readAndSearch(input);
       expect(payload.text).toBe(MASK);
@@ -850,6 +854,10 @@ describe('gdrive_read 0-Leak masking', () => {
     [
       'many references to a leaking definition',
       `${'[a [b][r] '.repeat(5000)}${'[x]'.repeat(5000)}\n\n[r]: https://docs.google.com/document/d/DocOut/edit`,
+    ],
+    [
+      'many enclosing openers around unclosed links',
+      `${'[a '.repeat(10000)}${'[x](y]('.repeat(5000)}`,
     ],
     [
       'many nested collapsed references',

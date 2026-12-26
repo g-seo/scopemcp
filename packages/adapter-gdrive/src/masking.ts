@@ -358,6 +358,13 @@ export function maskDriveText(text: string, permitted: ReadonlySet<string>): str
   // definition that starts inside an earlier one still records its label: it leaks if the earlier
   // one leaked or if the text it adds beyond the earlier one leaks.
   const find = closerFinder(text);
+  /** True if an unescaped ']' directly followed by '(' lies in [from, to). */
+  const closesLinkWithin = (from: number, to: number): boolean => {
+    for (let close = find(']', from); close !== -1 && close < to; close = find(']', close + 1)) {
+      if (text[close + 1] === '(') return true;
+    }
+    return false;
+  };
   const leakingLabels = new Set<string>();
   let covered = 0;
   let coveredLeaks = false;
@@ -378,8 +385,10 @@ export function maskDriveText(text: string, permitted: ReadonlySet<string>): str
   }
 
   // Inline links and images. Each ']' closes the nearest open '[' in its paragraph, as in
-  // CommonMark, so nested labels and images stay inside the enclosing link. Openers are never
-  // discarded, so an enclosing link is always inspected whole.
+  // CommonMark, so nested labels and images stay inside the enclosing link. The scanned extent of
+  // a link is skipped. If that extent holds a '](' while an enclosing '[' is still open, the inner
+  // link may be invalid and that ']' may close the enclosing link, so the span from the earliest
+  // open '[' to the paragraph end is inspected whole.
   const openers: number[] = [];
   let paragraphEnd = -1;
   for (let index = 0; index < text.length; index += 1) {
@@ -395,8 +404,13 @@ export function maskDriveText(text: string, permitted: ReadonlySet<string>): str
     } else if (char === ']') {
       const opener = openers.pop();
       if (opener === undefined || text[index + 1] !== '(') continue;
-      const start = text[opener - 1] === '!' ? opener - 1 : opener;
-      const end = inlineLinkEnd(text, index + 2, paragraphEnd, find);
+      let start = text[opener - 1] === '!' ? opener - 1 : opener;
+      let end = inlineLinkEnd(text, index + 2, paragraphEnd, find);
+      const outer = openers[0];
+      if (outer !== undefined && closesLinkWithin(index + 1, end)) {
+        start = text[outer - 1] === '!' ? outer - 1 : outer;
+        end = paragraphEnd;
+      }
       // The whole link was inspected, so its destination and title are not parsed again.
       if (leaks(text.slice(start, end), permitted)) ranges.push([start, end]);
       index = end - 1;
