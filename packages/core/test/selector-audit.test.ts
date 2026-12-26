@@ -558,10 +558,27 @@ describe('runAdapterTool cross-service masking and audit', () => {
       `<a title="Q4 > Q3" href="${url}">Payroll</a>`,
       `<a title='a>b' href='${url}' data-x="1>0">Payroll</a>`,
       `<a href="${url}" title="Q4 > Q3">Payroll</a>`,
+      `<a href="${url}"><a-icon>Payroll</a-icon></a>`,
+      `<a href="${url}"><abbr>Pay</abbr><a-b x="1">roll</a-b><area>Payroll</a>`,
+      `<a\nhref="${url}"\n><span>Payroll</span></a\n>`,
     ]) {
       const { text } = await run(adapter, `before ${anchor} after`);
       expect(text, anchor).toBe(`before ${MASKED} after`);
     }
+  });
+
+  it('judges bare URLs with Unicode paths and queries as a whole', async () => {
+    const deniedPeek = `https://www.notion.so/Public-${NOTION_ALLOWED_COMPACT}?x=한글&p=${NOTION_DENIED}`;
+    const deniedSlug = `https://www.notion.so/급여-명세-${NOTION_DENIED}`;
+    const allowedSlug = `https://www.notion.so/로드맵-${NOTION_ALLOWED_COMPACT}`;
+    const { text } = await run(
+      gdrive,
+      `a ${deniedPeek} b ${deniedSlug} c ${allowedSlug} d ${allowedSlug}?q=é`,
+    );
+    expect(text).toBe(`a ${MASKED} b ${MASKED} c ${allowedSlug} d ${allowedSlug}?q=é`);
+    const drive = `https://drive.google.com/file/d/${DRIVE_DENIED}/view?title=급여`;
+    expect((await run(notion, `x ${drive}。次`)).text).toBe(`x ${MASKED}。次`);
+    expect((await run(notion, `x ${drive}\u3000y`)).text).toBe(`x ${MASKED}\u3000y`);
   });
 
   it.each([

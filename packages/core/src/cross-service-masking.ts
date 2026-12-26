@@ -204,21 +204,24 @@ const MARKDOWN_DEFINITION =
 const MARKDOWN_REFERENCE =
   /!?\[((?:[^[\]\\]|\\.){0,999})\](?:[ \t]*\n?[ \t]*\[((?:[^[\]\\]|\\.){0,999})\])?(?![(:])/g;
 // Quoted attribute values may contain '>', so they are matched as a whole. A tag body stops at
-// an unquoted '<' and an anchor label at the next '<a', so overlapping attempts on unclosed
-// markup do not rescan the same text and the scan stays linear.
+// an unquoted '<' and an anchor label at the next anchor, so overlapping attempts on unclosed
+// markup do not rescan the same text and the scan stays linear. The anchor tag name must end at
+// whitespace, '/' or '>', so custom elements such as <a-icon> are label content.
 const TAG_BODY = `(?:[^<>"']|"[^"]{0,4096}"|'[^']{0,4096}'){0,4096}`;
 const HTML_ANCHOR = new RegExp(
-  `<a\\b(${TAG_BODY})>(?:(?!<a\\b)[\\s\\S]){0,16384}?<\\/a\\s*>`,
+  `<a(?=[\\s/>])(${TAG_BODY})>(?:(?!<a[\\s/>])[\\s\\S]){0,16384}?<\\/a\\s*>`,
   'gi',
 );
 const HTML_TAG = new RegExp(`<[a-z][a-z0-9-]{0,64}\\b${TAG_BODY}>`, 'gi');
 const ATTRIBUTE = /[\s/]([^\s=/>]+)\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)/g;
 /**
  * Bare URLs stop at characters that are not valid in a URL (RFC 3986), such as '|' in a Markdown
- * table, and before another scheme, so that adjacent URLs are judged separately.
+ * table, and before another scheme, so that adjacent URLs are judged separately. Unicode
+ * letters, marks and digits (IRI paths and queries, such as Korean Notion slugs) are part of the
+ * URL; Unicode spaces and punctuation end it.
  */
 const BARE_URL =
-  /(?<![A-Za-z0-9+.-])(?:[a-z][a-z0-9+.-]{0,31}:\/\/|\/\/)?(?:[^\s/?#<>"'`@[\]()|{}^\\]{1,256}@)?(?:[a-z0-9-]+\.)+[a-z]{2,}\.?(?::\d+)?(?:[/?#](?:(?![a-z][a-z0-9+.-]{0,31}:\/\/)[A-Za-z0-9\-._~:/?#@!$&()*+,;=%])*)?/gi;
+  /(?<![A-Za-z0-9+.-])(?:[a-z][a-z0-9+.-]{0,31}:\/\/|\/\/)?(?:[^\s/?#<>"'`@[\]()|{}^\\]{1,256}@)?(?:[a-z0-9-]+\.)+[a-z]{2,}\.?(?::\d+)?(?:[/?#](?:(?![a-z][a-z0-9+.-]{0,31}:\/\/)[A-Za-z0-9\-._~:/?#@!$&()*+,;=%\p{L}\p{M}\p{N}])*)?/giu;
 const TRAILING = /[.,;:!?)\]}*>]+$/;
 
 /** CommonMark reference labels match case-insensitively with collapsed whitespace. */
