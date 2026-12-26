@@ -544,6 +544,125 @@ describe('gdrive_read 0-Leak masking', () => {
       expect(title).toBe(input);
     });
 
+    const doc = ID.doc;
+    const smuggled = [
+      `https://drive.google.com/open?x=1%26id=${doc}%23&id=${out}`,
+      `https://drive.google.com/open?x=1%26id=${out}%23&id=${doc}`,
+      `https://drive.google.com/open?x=1%2526id=${doc}%2523&id=${out}`,
+      `https://drive%2Egoogle.com/open?x=1%26id=${doc}%23&id=${out}`,
+      `https://drive.google.com/open?id=${doc}%26id%3D${out}`,
+      `https://drive.google.com/open%3Fid%3D${doc}%23&id=${out}`,
+      `https://docs\u3002google.com/spreadsheets/d/${out}/edit`,
+      `https://docs\uff0egoogle.com/spreadsheets/d/${out}/edit`,
+      `https://docs\uff61google.com/spreadsheets/d/${out}/edit`,
+      `https://docs&#46;google.com/spreadsheets/d/${out}/edit`,
+      `https://docs&#x2E;google.com/spreadsheets/d/${out}/edit`,
+      `https://docs&period;google.com/spreadsheets/d/${out}/edit`,
+      `https://drive.google.com/open?id=${doc}&amp;id=${out}`,
+      `https://docs%26%2346%3Bgoogle.com/spreadsheets/d/${out}/edit`,
+      `https://drive.google.com/open?x=(abc)&id=${out}`,
+      `https://drive.google.com/file/d/${doc}/view?x=(abc)&id=${out}`,
+    ];
+    const smuggledMarkers = [
+      'Salary',
+      out,
+      '%26',
+      '%23',
+      '&#',
+      '&period',
+      '\u3002',
+      '\uff0e',
+      '\uff61',
+      '(abc)',
+    ];
+
+    it.each(
+      smuggled.flatMap((url) => [
+        `[Salary forecast](${url})`,
+        `<a href="${url}">Salary forecast</a>`,
+      ]),
+    )('masks smuggled reference %s whole', async (input) => {
+      const { payload, title, serialized } = await readAndSearch(input);
+      expect(payload.text).toBe(MASK);
+      expect(payload.title).toBe(MASK);
+      expect(title).toBe(MASK);
+      for (const marker of smuggledMarkers) expect(serialized).not.toContain(marker);
+    });
+
+    it.each(smuggled)('masks the smuggled bare URL %s', async (url) => {
+      const { payload, title, serialized } = await readAndSearch(`forecast ${url}`);
+      expect(payload.text).toBe(`forecast ${MASK}`);
+      expect(title).toBe(`forecast ${MASK}`);
+      for (const marker of smuggledMarkers) expect(serialized).not.toContain(marker);
+    });
+
+    it.each([
+      `[Salary forecast](https://docs.google.com/spreadsheets/d/${out}/edit (Salary title))`,
+      `[Salary forecast](https://drive.google.com/open?x=(a)&id=${out} "Salary title")`,
+      `[Salary forecast](https://drive.google.com/open?x=((a))&id=${out})`,
+      `[Salary forecast](<https://docs.google.com/spreadsheets/d/${out}/edit> 'Salary title')`,
+    ])('masks the CommonMark inline link %s with its label and title', async (input) => {
+      const { payload, title, serialized } = await readAndSearch(input);
+      expect(payload.text).toBe(MASK);
+      expect(title).toBe(MASK);
+      expect(serialized).not.toContain('Salary');
+      expect(serialized).not.toContain(out);
+    });
+
+    it.each([
+      ['LF bare', '\n', `   https://docs.google.com/spreadsheets/d/${out}/edit`],
+      ['LF angled', '\n', `  <https://docs.google.com/spreadsheets/d/${out}/edit>`],
+      ['CRLF bare', '\r\n', `\thttps://docs.google.com/spreadsheets/d/${out}/edit`],
+      ['CRLF angled', '\r\n', ` <https://docs.google.com/spreadsheets/d/${out}/edit>`],
+    ])(
+      'masks a multiline reference definition (%s) and the label that uses it',
+      async (_, eol, destination) => {
+        const body = [
+          '[Salary forecast][ref] and [Salary ref][]',
+          '',
+          '[ref]:',
+          destination,
+          '  "Salary title"',
+          '[salary REF]:',
+          destination,
+        ].join(eol);
+        const { payload, serialized } = await readAndSearch(body);
+        expect(payload.text).toBe([`${MASK} and ${MASK}`, '', MASK, MASK].join(eol));
+        expect(serialized).not.toContain('Salary');
+        expect(serialized).not.toContain(out);
+      },
+    );
+
+    it.each([
+      `forecast https://drive.google.com/open?id=${doc}&usp=sharing`,
+      `forecast https://docs.google.com/document/d/${doc}/edit?x=(abc)`,
+      `[Plan forecast](${approved} (Plan title))`,
+      `[Plan forecast](https://drive.google.com/open?x=(a)&id=${doc} "Plan")`,
+      `forecast https://docs&#46;google.com/document/d/${doc}/edit`,
+      `forecast https://docs\u3002google.com/document/d/${doc}/edit`,
+      `forecast (see ${approved})`,
+      `forecast [see https://drive.google.com/open?id=${doc}]`,
+      `forecast https://example.com/?x=(abc)&id=${out}`,
+      `[forecast][keep]\n\n[keep]:\n  ${approved}\n  "Plan"`,
+      'Tom &amp; Jerry forecast 5% (draft) &#46;',
+    ])('keeps the permitted or unrelated text %s byte-for-byte', async (input) => {
+      const { payload, title } = await readAndSearch(input);
+      expect(payload.text).toBe(input);
+      expect(payload.title).toBe(input);
+      expect(title).toBe(input);
+    });
+
+    it('masks smuggled and Unicode-dot references in ancestor path titles', async () => {
+      const ws = createDriveWorkspace(driveTree());
+      ws.update(ID.sub, {
+        title: `Research [Salary](https://drive.google.com/open?x=1%26id=${ID.subDoc}%23&id=${out}) docs\u3002google.com/spreadsheets/d/${out}`,
+      });
+      const payload = await readText(ws, [scopeRule(ID.allowed)], ID.subDoc);
+      expect(payload.path).toBe(`Projects / Research ${MASK} ${MASK}`);
+      expect(JSON.stringify(payload)).not.toContain('Salary');
+      expectNoSecrets(payload);
+    });
+
     it('masks an encoded outside link in an ancestor title of the returned path', async () => {
       const ws = createDriveWorkspace(driveTree());
       ws.update(ID.sub, {
@@ -554,6 +673,20 @@ describe('gdrive_read 0-Leak masking', () => {
       expectNoSecrets(payload);
       expect(JSON.stringify(payload)).not.toContain('Salary');
     });
+  });
+
+  it.each([
+    ['open brackets', '['.repeat(20000)],
+    ['open labels', '[a'.repeat(20000)],
+    ['an unclosed destination', `[${'a'.repeat(20000)}](${' '.repeat(20000)}`],
+    ['a long word', 'a'.repeat(40000)],
+    ['dotted labels', 'a.'.repeat(20000)],
+    ['an unclosed definition title', `[x]:\n${' '.repeat(20000)}"${'a'.repeat(20000)}`],
+    ['many link openers', '[a]('.repeat(10000)],
+  ])('masks text with %s in bounded time', (_, input) => {
+    const start = performance.now();
+    maskDriveText(input, new Set([ID.doc]));
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 
   it('keeps references to IDs that the session approved directly', () => {
