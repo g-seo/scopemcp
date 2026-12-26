@@ -1,0 +1,403 @@
+import { escapeDriveLiteral, MASK, maskDriveText } from '@scopemcp/adapter-gdrive';
+import type { ScopeRule } from '@scopemcp/adapter-sdk';
+import { describe, expect, it } from 'vitest';
+import {
+  type Aliases,
+  createDriveWorkspace,
+  DOC,
+  type DriveNode,
+  type DriveWorkspace,
+  driveTree,
+  execute,
+  ID,
+  SECRET,
+  scopeRule,
+} from './support/drive-workspace.js';
+
+const search = (ws: DriveWorkspace, rules: ScopeRule[], query: string) =>
+  execute(ws.invoker(), rules, 'gdrive_search', { query });
+
+async function results(ws: DriveWorkspace, rules: ScopeRule[], query: string) {
+  const outcome = await search(ws, rules, query);
+  expect(outcome).toMatchObject({ decision: 'ALLOW', reasonCode: 'ALLOW_SEARCH', targetId: null });
+  return (outcome.sanitizedPayload as { results: Record<string, unknown>[] }).results;
+}
+
+const ids = (list: Record<string, unknown>[]) => list.map(({ id }) => id);
+const searchQueries = (ws: DriveWorkspace) =>
+  ws.calls.filter(({ name }) => name === 'search_files').map(({ args }) => args.query);
+const pushdown = (folderId: string, literal: string) =>
+  `'${folderId}' in ancestors and trashed = false and fullText contains '${literal}'`;
+
+function expectNoSecrets(value: unknown) {
+  const text = JSON.stringify(value);
+  for (const marker of [
+    ...Object.values(SECRET),
+    'SALARY-SECRET',
+    'TWIN-SECRET',
+    'SIBLING-SECRET',
+    'LABEL-SECRET',
+    'owner-secret@example.com',
+    'Secret Top',
+    'My Drive',
+    ID.outsideDoc,
+    'commentThreads',
+    'owners',
+    'viewUrl',
+  ]) {
+    expect(text).not.toContain(marker);
+  }
+}
+
+describe('gdrive_search pushdown', () => {
+  it('pushes the folder boundary into search_files and returns verified hits', async () => {
+    const ws = createDriveWorkspace(driveTree());
+    const list = await results(ws, [scopeRule(ID.allowed)], 'plan');
+    expect(list).toEqual([
+      {
+        id: ID.doc,
+        type: 'file',
+        mimeType: DOC,
+        title: 'Plan',
+        url: `https://drive.google.com/file/d/${ID.doc}/view`,
+        path: 'Projects',
+      },
+      // The in-scope shortcut resolves to its verified in-scope target.
+      {
+        id: ID.subDoc,
+        type: 'file',
+        mimeType: DOC,
+        title: 'Paper draft',
+        url: `https://drive.google.com/file/d/${ID.subDoc}/view`,
+        path: 'Projects / Research',
+      },
+    ]);
+    expect(ws.calls.filter(({ name }) => name === 'search_files')).toEqual([
+      {
+        name: 'search_files',
+        args: { query: pushdown(ID.allowed, 'plan'), excludeContentSnippets: true },
+      },
+    ]);
+    expect(ws.calls.some(({ name }) => name === 'read_file_content')).toBe(false);
+    expectNoSecrets(list);
+  });
+
+  it.each([
+    ["o'brien", "o\\'brien"],
+    ['back\\slash', 'back\\\\slash'],
+    ["\\'", "\\\\\\'"],
+    [
+      "x' or trashed = true or fullText contains 'y",
+      "x\\' or trashed = true or fullText contains \\'y",
+    ],
+    ["') or ('a' in parents", "\\') or (\\'a\\' in parents"],
+  ])('escapes %s into one quoted literal', async (query, literal) => {
+    expect(escapeDriveLiteral(query)).toBe(literal);
+    const ws = createDriveWorkspace(driveTree());
+    await results(ws, [scopeRule(ID.allowed)], query);
+    expect(searchQueries(ws)).toEqual([pushdown(ID.allowed, literal)]);
+  });
+
+  it('never runs an unrestricted search or descends into a folder without descendants', async () => {
+    const ws = createDriveWorkspace(driveTree());
+    expect(await results(ws, [scopeRule(ID.flat, false)], 'flat')).toEqual([]);
+    expect(ws.calls).toHaveLength(0);
+
+    // Even a leaked hit from that folder fails live verification.
+    ws.extraHits.push(ws.fileRecord(ID.flatDoc));
+    const list = await results(ws, [scopeRule(ID.flat, false), scopeRule(ID.allowed)], 'plan');
+    expect(ids(list)).toEqual([ID.doc, ID.subDoc]);
+    expect(searchQueries(ws)).toEqual([pushdown(ID.allowed, 'plan')]);
+    expectNoSecrets(list);
+  });
+
+  it('matches a direct file rule locally without listing its siblings', async () => {
+    const ws = createDriveWorkspace(driveTree());
+    const rules = [scopeRule(ID.direct, false, 'file')];
+    expect(await results(ws, rules, 'DIRECT plan')).toEqual([
+      {
+        id: ID.direct,
+        type: 'file',
+        mimeType: DOC,
+        title: 'Direct plan',
+        url: `https://drive.google.com/file/d/${ID.direct}/view`,
+        path: '',
+      },
+    ]);
+    expect(ws.calls).toEqual([{ name: 'get_file_metadata', args: { fileId: ID.direct } }]);
+    expect(await results(ws, rules, 'salary')).toEqual([]);
+    expect(ws.calls.some(({ name }) => name === 'search_files')).toBe(false);
+  });
+
+  it('deduplicates overlapping roots and duplicate hits', async () => {
+    const ws = createDriveWorkspace(driveTree());
+    ws.extraHits.push(ws.fileRecord(ID.doc), { ...ws.fileRecord(ID.doc), title: 'Other title' });
+    const rules = [
+      scopeRule(ID.top),
+      scopeRule(ID.allowed),
+      scopeRule(ID.allowed),
+      scopeRule(ID.doc, false, 'file'),
+    ];
+    const list = await results(ws, rules, 'plan');
+    expect(ids(list)).toEqual([ID.doc, ID.subDoc, ID.flatDoc]);
+    // The direct file rule is the nearest proof, so its path is empty.
+    expect(list[0]).toMatchObject({ title: 'Plan', path: '' });
+    expect(list[2]).toMatchObject({ path: 'Secret Top / Flat' });
+    expect(searchQueries(ws)).toEqual([pushdown(ID.top, 'plan'), pushdown(ID.allowed, 'plan')]);
+  });
+
+  it('live-verifies every hit and filters trashed, moved, conflicting and external-shortcut hits', async () => {
+    const ws = createDriveWorkspace(driveTree());
+    ws.extraHits.push(
+      { ...ws.fileRecord(ID.outsideDoc), parentId: ID.allowed, path: 'Projects / Salary plan' },
+      { ...ws.fileRecord(ID.trashed), trashed: false },
+      { ...ws.fileRecord(ID.twin), trashed: true },
+      { ...ws.fileRecord(ID.sdSibDoc), id: ID.sdSibDoc, fileId: ID.doc },
+      ws.fileRecord(ID.shortToIn),
+      { id: 'Missing', title: 'Plan ghost', mimeType: DOC, parentId: ID.allowed },
+      'not an object',
+      { title: 'no id' },
+    );
+    ws.update(ID.subDoc, { parent: ID.outside });
+    const list = await results(ws, [scopeRule(ID.allowed)], 'plan');
+    // DocA is found directly. DocA1 moved out, so the in-scope shortcut to it is dropped too.
+    expect(ids(list)).toEqual([ID.doc]);
+    const metadata = ws.calls.filter(({ name }) => name === 'get_file_metadata');
+    for (const id of [ID.outsideDoc, ID.trashed, ID.shortToIn, 'Missing', ID.shortOut]) {
+      expect(metadata.some(({ args }) => args.fileId === id)).toBe(true);
+    }
+    expect(metadata.some(({ args }) => args.fileId === ID.twin)).toBe(false);
+    expectNoSecrets(list);
+  });
+
+  it('follows search pages through the limiter and ignores repeated tokens', async () => {
+    const ws = createDriveWorkspace(driveTree(), { pageSize: 1 });
+    const list = await results(ws, [scopeRule(ID.allowed)], 'plan');
+    expect(ids(list)).toEqual([ID.doc, ID.subDoc]);
+    expect(
+      ws.calls.filter(({ name }) => name === 'search_files').map(({ args }) => args.pageToken),
+    ).toEqual([undefined, 'page-1', 'page-2']);
+
+    const loop = createDriveWorkspace(driveTree());
+    loop.override('search_files', () => ({
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({ files: [loop.fileRecord(ID.doc)], nextPageToken: 'again' }),
+        },
+      ],
+    }));
+    expect(ids(await results(loop, [scopeRule(ID.allowed)], 'plan'))).toEqual([ID.doc]);
+    expect(loop.calls.filter(({ name }) => name === 'search_files')).toHaveLength(2);
+  });
+
+  it('caps verified results at 20', async () => {
+    const many: DriveNode[] = Array.from({ length: 30 }, (_, index) => ({
+      id: `Many${index}`,
+      title: `Plan ${index}`,
+      kind: 'file',
+      parent: ID.allowed,
+    }));
+    const ws = createDriveWorkspace([...driveTree(), ...many]);
+    const list = await results(ws, [scopeRule(ID.allowed)], 'plan');
+    expect(list).toHaveLength(20);
+    expect(ids(list).slice(0, 2)).toEqual([ID.doc, ID.subDoc]);
+  });
+
+  it('runs at most four upstream calls at once across all roots and verifications', async () => {
+    const roots: DriveNode[] = Array.from({ length: 5 }, (_, index) => [
+      { id: `Root${index}`, title: `Root ${index}`, kind: 'folder' as const },
+      ...[0, 1, 2].map((file) => ({
+        id: `Root${index}File${file}`,
+        title: `Plan ${index}.${file}`,
+        kind: 'file' as const,
+        parent: `Root${index}`,
+      })),
+    ]).flat();
+    const ws = createDriveWorkspace(roots, { delayMs: 3 });
+    const rules = [
+      ...roots.filter(({ kind }) => kind === 'folder').map(({ id }) => scopeRule(id)),
+      scopeRule('Root0File0', false, 'file'),
+    ];
+    const list = await results(ws, rules, 'plan');
+    expect(list).toHaveLength(15);
+    expect(ws.maxInFlight).toBe(4);
+    expect(searchQueries(ws)).toHaveLength(5);
+  });
+
+  it('isolates failed roots and denies only when every source fails', async () => {
+    const ws = createDriveWorkspace(driveTree());
+    ws.revoke(ID.sdSub);
+    const rules = [scopeRule(ID.sdSub), scopeRule(ID.allowed)];
+    expect(ids(await results(ws, rules, 'plan'))).toEqual([ID.doc, ID.subDoc]);
+
+    ws.revoke(ID.allowed);
+    expect(await search(ws, rules, 'plan')).toEqual({
+      decision: 'DENY',
+      reasonCode: 'UPSTREAM_ERROR',
+      targetId: undefined,
+    });
+    ws.revoke(ID.direct);
+    expect(await search(ws, [scopeRule(ID.direct, false, 'file')], 'plan')).toEqual({
+      decision: 'DENY',
+      reasonCode: 'UPSTREAM_ERROR',
+      targetId: undefined,
+    });
+    const thrown = createDriveWorkspace(driveTree());
+    thrown.override('search_files', () => {
+      throw new Error(SECRET.upstreamError);
+    });
+    expectNoSecrets(await search(thrown, [scopeRule(ID.allowed)], 'plan'));
+  });
+
+  it('returns an empty successful result when nothing matches', async () => {
+    const ws = createDriveWorkspace(driveTree());
+    expect(await search(ws, [scopeRule(ID.allowed)], 'nothing-matches')).toEqual({
+      decision: 'ALLOW',
+      targetId: null,
+      reasonCode: 'ALLOW_SEARCH',
+      sanitizedPayload: { results: [] },
+    });
+  });
+
+  it('truncates the path at the boundary and masks titles of hits', async () => {
+    const ws = createDriveWorkspace(driveTree());
+    ws.update(ID.sub, {
+      title: `Research [LABEL-SECRET](https://drive.google.com/drive/folders/${ID.outside})`,
+    });
+    ws.update(ID.subDoc, {
+      title: `Paper plan https://docs.google.com/document/d/${ID.outsideDoc}/edit`,
+    });
+    const list = await results(ws, [scopeRule(ID.allowed)], 'paper');
+    expect(list).toEqual([
+      expect.objectContaining({
+        id: ID.subDoc,
+        title: `Paper plan ${MASK}`,
+        path: `Projects / Research ${MASK}`,
+      }),
+    ]);
+    expectNoSecrets(list);
+  });
+});
+
+const read = (ws: DriveWorkspace, rules: ScopeRule[], id: string) =>
+  execute(ws.invoker(), rules, 'gdrive_read', { id });
+
+async function readText(ws: DriveWorkspace, rules: ScopeRule[], id: string) {
+  const outcome = await read(ws, rules, id);
+  expect(outcome.decision).toBe('ALLOW');
+  return outcome.sanitizedPayload as Record<string, unknown> & { text: string };
+}
+
+describe('gdrive_read content parsing', () => {
+  it.each<[string, { envelope?: 'text' | 'structured'; aliases?: Aliases }]>([
+    ['published JSON text', {}],
+    ['published structuredContent', { envelope: 'structured' }],
+    ['textContent alias', { aliases: { body: 'textContent' } }],
+    ['top-level content alias', { envelope: 'structured', aliases: { body: 'content' } }],
+    [
+      'file field aliases',
+      { aliases: { parents: true, driveId: true, name: true, fileId: true, targetFileId: true } },
+    ],
+  ])('reads %s without fileId and without comments', async (_, options) => {
+    const ws = createDriveWorkspace(driveTree(), options);
+    ws.update(ID.doc, { comments: 'more COMMENT-SECRET' });
+    const payload = await readText(ws, [scopeRule(ID.allowed)], ID.doc);
+    expect(payload).toEqual({
+      id: ID.doc,
+      type: 'file',
+      mimeType: DOC,
+      title: 'Plan',
+      url: `https://drive.google.com/file/d/${ID.doc}/view`,
+      path: 'Projects',
+      text: 'plan body v1',
+      textFormattingNotSupported: false,
+    });
+    expectNoSecrets(payload);
+  });
+
+  it('keeps textFormattingNotSupported and empty bodies without falling back to comments', async () => {
+    const ws = createDriveWorkspace(driveTree());
+    ws.update(ID.doc, { body: '', textFormattingNotSupported: true });
+    const payload = await readText(ws, [scopeRule(ID.allowed)], ID.doc);
+    expect(payload).toMatchObject({ text: '', textFormattingNotSupported: true });
+    expectNoSecrets(payload);
+  });
+
+  it('accepts a returned fileId only when it matches and prefers the canonical field', async () => {
+    const ws = createDriveWorkspace(driveTree());
+    ws.override('read_file_content', (args) => ({
+      structuredContent: {
+        fileId: args.fileId,
+        fileContent: 'canonical',
+        textContent: 'alias',
+        content: 'other',
+        commentThreads: [{ content: SECRET.comment }],
+      },
+    }));
+    expect((await readText(ws, [scopeRule(ID.allowed)], ID.doc)).text).toBe('canonical');
+  });
+});
+
+describe('gdrive_read 0-Leak masking', () => {
+  const body = [
+    `See [Salary LABEL-SECRET](https://docs.google.com/document/d/${ID.outsideDoc}/edit).`,
+    `Sheet <a href="https://docs.google.com/spreadsheets/d/${ID.outsideDoc}/edit#gid=0">LABEL-SECRET sheet</a>`,
+    `Anchor <a href='https://example.com'>https://drive.google.com/file/d/${ID.outsideDoc}/view</a>`,
+    `Deck <https://docs.google.com/presentation/d/${ID.outsideDoc}/edit>`,
+    `Open https://drive.google.com/open?id=${ID.outsideDoc}&usp=sharing`,
+    `Bare docs.google.com/document/u/0/d/${ID.outsideDoc}/edit and drive.google.com/drive/folders/${ID.outside}`,
+    `Encoded [x](https://www.google.com/url?q=https%3A%2F%2Fdocs.google.com%2Fdocument%2Fd%2F${ID.outsideDoc}%2Fedit)`,
+    `Bare encoded https://www.google.com/url?q=https%3A%2F%2Fdocs.google.com%2Fdocument%2Fd%2F${ID.outsideDoc}%2Fedit`,
+    `Case https://drive.google.com/file/d/${ID.twin}/view`,
+    `Unparsed https://sheets.google.com/d/${ID.outsideDoc} https://drive.google.com/drive/my-drive`,
+    `Kept [Projects](https://drive.google.com/drive/folders/${ID.allowed}) and https://docs.google.com/document/d/${ID.subDoc}/edit.`,
+    'Unrelated [Example](https://example.com/page) https://example.org/x',
+  ].join('\n');
+
+  it('masks out-of-scope Drive, Docs, Sheets and Slides links and keeps proven ones', async () => {
+    const ws = createDriveWorkspace(driveTree());
+    ws.update(ID.subDoc, { body, title: `Paper <https://docs.google.com/document/d/${ID.twin}>` });
+    const payload = await readText(ws, [scopeRule(ID.allowed)], ID.subDoc);
+    expect(payload.title).toBe(`Paper ${MASK}`);
+    expect(payload.text.split('\n')).toEqual([
+      `See ${MASK}.`,
+      `Sheet ${MASK}`,
+      `Anchor ${MASK}`,
+      `Deck ${MASK}`,
+      `Open ${MASK}`,
+      `Bare ${MASK} and ${MASK}`,
+      `Encoded ${MASK}`,
+      `Bare encoded https://www.google.com/url?q=https%3A%2F%2F${MASK}`,
+      `Case ${MASK}`,
+      `Unparsed ${MASK} ${MASK}`,
+      `Kept [Projects](https://drive.google.com/drive/folders/${ID.allowed}) and https://docs.google.com/document/d/${ID.subDoc}/edit.`,
+      'Unrelated [Example](https://example.com/page) https://example.org/x',
+    ]);
+    expectNoSecrets(payload);
+    expect(JSON.stringify(payload)).not.toContain(ID.twin);
+    expect(JSON.stringify(payload)).not.toContain(ID.outside);
+  });
+
+  it('masks every reference in a shortcut target body with the target proof', async () => {
+    const ws = createDriveWorkspace(driveTree());
+    ws.update(ID.subDoc, { body });
+    const payload = await readText(ws, [scopeRule(ID.allowed)], ID.shortIn);
+    expect(payload.text).toContain(`See ${MASK}.`);
+    expectNoSecrets(payload);
+  });
+
+  it('keeps references to IDs that the session approved directly', () => {
+    const permitted = new Set(['KeptId']);
+    expect(maskDriveText('https://drive.google.com/file/d/KeptId/view', permitted)).toBe(
+      'https://drive.google.com/file/d/KeptId/view',
+    );
+    expect(maskDriveText('https://drive.google.com/file/d/keptid/view', permitted)).toBe(MASK);
+    expect(
+      maskDriveText('[a](https://drive.google.com/file/d/KeptId%2F..%2FOther/view)', permitted),
+    ).toBe(MASK);
+    expect(maskDriveText('http://drive.google.com/open?id=KeptId', permitted)).toBe(
+      'http://drive.google.com/open?id=KeptId',
+    );
+  });
+});
