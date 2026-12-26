@@ -188,6 +188,8 @@ export interface PreparedSave {
   retained: StoredRule[];
   /** The account that verified the new Drive rules, re-checked at commit. */
   pin?: UpstreamAccountPin;
+  /** The edited session and its rules as prepared, which must be unchanged at commit. */
+  session: SessionSnapshot;
 }
 
 export type SaveFailure = { status: 400 | 404 | 409 | 410 | 502; error: string };
@@ -206,6 +208,35 @@ export function storedRules(
     .all();
 }
 
+type SessionSnapshot = {
+  sessionId: string | undefined;
+  row: string | null;
+  rules: string;
+};
+
+/** A comparable snapshot of one owned session row and all of its rules. */
+function sessionSnapshot(
+  db: Pick<Database, 'select'>,
+  userId: string,
+  sessionId: string | undefined,
+): SessionSnapshot & { stored: StoredRule[] } {
+  const row =
+    sessionId === undefined
+      ? undefined
+      : db
+          .select()
+          .from(workSessions)
+          .where(and(eq(workSessions.userId, userId), eq(workSessions.id, sessionId)))
+          .get();
+  const stored = storedRules(db, userId, sessionId);
+  return {
+    sessionId,
+    row: row ? JSON.stringify(row) : null,
+    rules: JSON.stringify([...stored].sort((a, b) => a.id.localeCompare(b.id))),
+    stored,
+  };
+}
+
 /**
  * Prepares a rule save outside any transaction (D11, D12). An exact stored Drive grant of the
  * same session is retained without an upstream call. Any other Drive rule needs Google Drive to
@@ -217,8 +248,9 @@ export async function prepareRuleSave(
   ctx: GatewayContext,
   userId: string,
   parsed: ParsedRuleSet,
-  existing: readonly StoredRule[],
+  sessionId: string | undefined,
 ): Promise<PreparedSave | SaveFailure> {
+  const { stored: existing, ...session } = sessionSnapshot(ctx.db, userId, sessionId);
   const retained: StoredRule[] = [];
   const inserts: ParsedRule[] = [];
   const verify: ParsedRule[] = [];
@@ -255,12 +287,14 @@ export async function prepareRuleSave(
     pin = verified.pin;
     inserts.push(...verify);
   }
-  return { parsed, inserts, retained, ...(pin && { pin }) };
+  return { parsed, inserts, retained, session, ...(pin && { pin }) };
 }
 
 /**
  * Re-checks a prepared save inside the write transaction, before its first mutation: the
- * verifying account is still connected and every retained row is unchanged in that session.
+ * verifying account is still connected, and the edited session and all of its rules are exactly
+ * as prepared. A session revoked, edited or granted more while Drive rules were being verified
+ * is never overwritten or reactivated by the stale save.
  */
 export function checkPreparedSave(
   tx: Pick<Database, 'select'>,
@@ -275,13 +309,10 @@ export function checkPreparedSave(
       return { status: 409, error: 'adapter_unavailable' };
     }
   }
-  if (!prepared.retained.length) return null;
-  const current = storedRules(tx, userId, sessionId);
-  const unchanged = prepared.retained.every((row) => {
-    const now = current.find(({ id }) => id === row.id);
-    return now !== undefined && JSON.stringify(now) === JSON.stringify(row);
-  });
-  return unchanged ? null : { status: 409, error: 'scope_changed' };
+  const { stored: _stored, ...current } = sessionSnapshot(tx, userId, sessionId);
+  return JSON.stringify(current) === JSON.stringify(prepared.session)
+    ? null
+    : { status: 409, error: 'scope_changed' };
 }
 
 /**
@@ -437,12 +468,7 @@ export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
       return c.json({ error: preflight.error }, preflight.status);
     }
     const existingId = lookup(userId, preflight.row)?.id;
-    const prepared = await prepareRuleSave(
-      ctx,
-      userId,
-      parsed,
-      storedRules(ctx.db, userId, existingId),
-    );
+    const prepared = await prepareRuleSave(ctx, userId, parsed, existingId);
     if ('error' in prepared) return saveFailure(c, prepared);
 
     const result = ctx.db.transaction(

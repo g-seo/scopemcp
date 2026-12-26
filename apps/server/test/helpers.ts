@@ -419,6 +419,8 @@ export function upstreamDispatcher(mocks: { notion?: MockNotion; google?: MockGo
     attempts,
     googleAttempts: () => attempts.filter(({ service }) => service === 'google').length,
     gate: null as null | ((call: DriveCall, phase: 'before' | 'after') => Promise<void> | void),
+    /** Holds a Notion MCP response before it is returned. */
+    notionGate: null as null | ((init?: RequestInit) => Promise<void> | void),
     /** Returns a synthesized Drive tool result for a call, or undefined to use the mock. */
     driveResult: null as null | ((call: DriveCall) => unknown),
     async fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
@@ -455,7 +457,11 @@ export function upstreamDispatcher(mocks: { notion?: MockNotion; google?: MockGo
         if (call) await dispatcher.gate?.(call, 'after');
         return response;
       }
-      if (notion && mocks.notion) return mocks.notion.fetch(input, init);
+      if (notion && mocks.notion) {
+        const response = await mocks.notion.fetch(input, init);
+        await dispatcher.notionGate?.(init);
+        return response;
+      }
       throw new TypeError(`Refused non-mock upstream request to ${url}`);
     },
   };

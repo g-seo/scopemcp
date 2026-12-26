@@ -10,7 +10,6 @@ import {
   prepareRuleSave,
   replaceSessionRules,
   saveFailure,
-  storedRules,
 } from './bind.js';
 import { readJson, rejectBearer, requireHumanSession } from './control-plane.js';
 import { profileResource } from './oauth.js';
@@ -56,7 +55,7 @@ export function registerFallbackSessionRoutes(app: Hono, ctx: GatewayContext) {
 
     const { userId } = c.get('humanSession');
     // A new session has no stored grants, so every Drive rule is verified live (D12).
-    const prepared = await prepareRuleSave(ctx, userId, parsed, []);
+    const prepared = await prepareRuleSave(ctx, userId, parsed, undefined);
     if ('error' in prepared) return saveFailure(c, prepared);
     const id = randomUUID();
     const created = db.transaction(
@@ -122,7 +121,7 @@ export function registerFallbackSessionRoutes(app: Hono, ctx: GatewayContext) {
     ) {
       return c.json({ error: 'not_found' }, 404);
     }
-    const prepared = await prepareRuleSave(ctx, userId, parsed, storedRules(db, userId, sessionId));
+    const prepared = await prepareRuleSave(ctx, userId, parsed, sessionId);
     if ('error' in prepared) return saveFailure(c, prepared);
     const updated = db.transaction(
       (tx) => {

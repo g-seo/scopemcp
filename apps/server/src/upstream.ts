@@ -192,8 +192,9 @@ export function registerUpstreamRoutes(app: Hono, ctx: GatewayContext) {
         ? {
             onDisconnect: (tx, credential) => {
               invalidated = invalidateAdapterGrants(tx, userId, adapterId, ctx.now());
-              // An inactive credential is never sent upstream (D11).
-              return credential?.status === 'active';
+              // Only an active credential with a verified account fingerprint, which is what
+              // makes Drive available, is ever sent upstream (D11).
+              return credential?.status === 'active' && credential.verifiedAccount;
             },
           }
         : {},

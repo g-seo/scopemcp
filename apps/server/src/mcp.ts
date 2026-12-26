@@ -16,7 +16,7 @@ import type { Context, Hono } from 'hono';
 import type { GatewayContext } from './app.js';
 import { createExpansionRequest } from './approvals.js';
 import { issueBindTicket } from './bind.js';
-import { adapterStatuses } from './control-plane.js';
+import { adapterStatuses, availableAdapterIds } from './control-plane.js';
 import { authenticateBearer, profileMetadataUrl, profileResource } from './oauth.js';
 import {
   classifyProtocolVersion,
@@ -613,21 +613,44 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
 
         if (adapter && spec) {
           const adapterId = adapter.manifest.id;
-          const rules = visibleRules.filter((rule) => rule.adapterId === adapterId);
-          if (session?.status !== 'active' || !rules.length) return notConfigured();
-          // Account-bound adapters pin this whole call to the connected account (D7).
-          let accountPin: ReturnType<typeof ctx.upstream.transport.pinAccount> | undefined;
-          if (adapter.manifest.authSpec.kind === 'oauth2_gcp') {
-            try {
-              accountPin = ctx.upstream.transport.pinAccount(token.userId, adapterId);
-            } catch {
-              audit('DENY', 'REAUTH_REQUIRED', session.id);
-              return respondTool({
-                content: OPAQUE_ERROR.content.map((item) => ({ ...item })),
-                isError: true,
-              });
+          if (session?.status !== 'active') return notConfigured();
+          const sessionId = session.id;
+          /** The session's grants of configured and active adapters, read now. */
+          const currentRules = () => {
+            const fresh = sessions.lookupById(token.userId, sessionId);
+            const active = availableAdapterIds(ctx, token.userId);
+            return fresh?.status === 'active'
+              ? fresh.rules.filter((rule) => active.has(rule.adapterId))
+              : [];
+          };
+          // The grants and the account pin are read from one database snapshot, so a reconnect
+          // committed in between (for example by another process sharing the database) cannot
+          // pair old grants with a new account (D7).
+          const snapshot = ctx.db.transaction(() => {
+            const rules = currentRules().filter((rule) => rule.adapterId === adapterId);
+            // Account-bound adapters pin this whole call to the connected account.
+            if (!rules.length || adapter.manifest.authSpec.kind !== 'oauth2_gcp') {
+              return { rules };
             }
+            try {
+              return {
+                rules,
+                accountPin: ctx.upstream.transport.pinAccount(token.userId, adapterId),
+              };
+            } catch {
+              return { rules, pinFailed: true as const };
+            }
+          });
+          const { rules } = snapshot;
+          if (!rules.length) return notConfigured();
+          if ('pinFailed' in snapshot) {
+            audit('DENY', 'REAUTH_REQUIRED', sessionId);
+            return respondTool({
+              content: OPAQUE_ERROR.content.map((item) => ({ ...item })),
+              isError: true,
+            });
           }
+          const accountPin = 'accountPin' in snapshot ? snapshot.accountPin : undefined;
           const result = await runAdapterTool({
             db: ctx.db,
             now: ctx.now,
@@ -635,11 +658,13 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
             toolName: spec.name,
             args: isPlainObject(args) ? args : {},
             userId: token.userId,
-            sessionId: session.id,
+            sessionId,
             rules,
-            sessionRules: visibleRules,
+            // Masking grants are read when the payload is delivered, so a grant revoked while
+            // the upstream request was in flight no longer unmasks a reference (D9, D11).
+            sessionRules: currentRules,
             transport: ctx.upstream.transport,
-            sessionCaps: ctx.sessionCaps.forSession(session.id),
+            sessionCaps: ctx.sessionCaps.forSession(sessionId),
             ...(accountPin && { accountPin }),
           });
           diagnostics.outcome = result.isError ? 'ADAPTER_ERROR' : 'ADAPTER_OK';

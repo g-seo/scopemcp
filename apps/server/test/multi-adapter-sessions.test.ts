@@ -16,6 +16,7 @@ import {
 } from '../../../packages/core/test/support/mock-notion-upstream.js';
 import {
   BASE,
+  barrier,
   bindTicket,
   connectDrive,
   conversationCall,
@@ -897,6 +898,127 @@ describe('expansion requests and approvals', () => {
     const driveText = (await callTool('gdrive_read', { id: DOC })).text;
     expect(driveText).toContain(NOTION_A.replaceAll('-', ''));
     expect(driveText).not.toContain(NOTION_HIDDEN.replaceAll('-', ''));
+  });
+});
+
+describe('consistency with concurrent revocation', () => {
+  /** Holds the first matching Drive metadata request until released. */
+  function holdMetadata(fileId: string) {
+    const held = barrier();
+    const reached = barrier();
+    dispatcher.gate = async ({ name, args }, phase) => {
+      if (phase !== 'before' || name !== 'get_file_metadata' || args.fileId !== fileId) return;
+      dispatcher.gate = null;
+      reached.release();
+      await held.promise;
+    };
+    return { held, reached };
+  }
+
+  it('masks a Drive link whose rule is revoked while the Notion response is in flight', async () => {
+    const conversation = 'v1.mask-revoke';
+    const ticket = await bindTicket(app.fetch, token, conversation);
+    expect(
+      (
+        await app.fetch(
+          '/api/bind',
+          human(admin, { body: { ticket, rules: [notionRule(NOTION_A), drive(DOC)] } }),
+        )
+      ).status,
+    ).toBe(200);
+    const session = app.db
+      .select()
+      .from(workSessions)
+      .where(eq(workSessions.externalKey, conversation))
+      .get();
+    const docRule = sessionRules(session?.id).find(({ adapterId }) => adapterId === 'gdrive');
+    const held = barrier();
+    const reached = barrier();
+    let armed = true;
+    dispatcher.notionGate = async (init) => {
+      if (!armed || typeof init?.body !== 'string' || !init.body.includes('tools/call')) return;
+      armed = false;
+      reached.release();
+      await held.promise;
+    };
+    const pending = conversationCall(app.fetch, token, conversation, 'notion_fetch', {
+      id: NOTION_A,
+    });
+    await reached.promise;
+    expect(
+      (await app.fetch(`/api/sessions/${session?.id}/rules/${docRule?.id}/revoke`, human(admin)))
+        .status,
+    ).toBe(200);
+    held.release();
+    const { result, text } = await pending;
+    expect(result.isError).toBe(false);
+    expect(text).not.toContain(DOC);
+    expect(text).toContain('[masked]');
+  });
+
+  it('does not resurrect a host session revoked while a Drive rule is being verified', async () => {
+    const conversation = 'v1.revoke-during-verify';
+    const first = await bindTicket(app.fetch, token, conversation);
+    expect(
+      (
+        await app.fetch(
+          '/api/bind',
+          human(admin, { body: { ticket: first, rules: [notionRule(NOTION_A)] } }),
+        )
+      ).status,
+    ).toBe(200);
+    const sessionId = sessionIdOf('anthropic_session', conversation);
+    const ticket = await bindTicket(app.fetch, token, conversation);
+    const { held, reached } = holdMetadata(CASE_A);
+    const save = app.fetch('/api/bind', human(admin, { body: { ticket, rules: [drive(CASE_A)] } }));
+    await reached.promise;
+    expect((await app.fetch(`/api/sessions/${sessionId}/revoke`, human(admin))).status).toBe(200);
+    held.release();
+    const response = await save;
+    expect(response.status).toBe(409);
+    const row = app.db
+      .select()
+      .from(workSessions)
+      .where(eq(workSessions.id, sessionId ?? ''))
+      .get();
+    expect(row?.status).toBe('revoked');
+    expect(sessionRules(sessionId)).toEqual([]);
+    expect(
+      app.db
+        .select()
+        .from(bindTickets)
+        .all()
+        .find(({ usedAt }) => usedAt === null),
+    ).toBeTruthy();
+    const read = await conversationCall(app.fetch, token, conversation, 'gdrive_read', {
+      id: CASE_A,
+    });
+    expect(read.result.isError).toBe(true);
+  });
+
+  it('does not resurrect a signed session revoked while a Drive rule is being verified', async () => {
+    const created = await app.fetch(
+      '/api/signed-sessions',
+      human(admin, { body: { rules: [notionRule(NOTION_A)] } }),
+    );
+    const { id, sessionToken } = (await created.json()) as { id: string; sessionToken: string };
+    const { held, reached } = holdMetadata(CASE_A);
+    const save = app.fetch(
+      `/api/sessions/${id}/rules`,
+      human(admin, { body: { rules: [drive(CASE_A)] } }),
+    );
+    await reached.promise;
+    expect((await app.fetch(`/api/sessions/${id}/revoke`, human(admin))).status).toBe(200);
+    held.release();
+    expect((await save).status).toBe(409);
+    const row = app.db.select().from(workSessions).where(eq(workSessions.id, id)).get();
+    expect(row?.status).toBe('revoked');
+    expect(sessionRules(id)).toEqual([]);
+    const read = await toolCall('/mcp', token, 'gdrive_read', {
+      id: CASE_A,
+      session_token: sessionToken,
+    });
+    expect(read.result.isError).toBe(true);
   });
 });
 

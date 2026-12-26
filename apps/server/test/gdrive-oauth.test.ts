@@ -2,7 +2,13 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadVaultKeyring, schema, type VaultKeyring } from '@scopemcp/core';
+import {
+  accountKeyHash,
+  loadVaultKeyring,
+  SessionResolver,
+  schema,
+  type VaultKeyring,
+} from '@scopemcp/core';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -17,6 +23,7 @@ import {
   type MockNotionUpstream,
   startMockNotionUpstream,
 } from '../../../packages/core/test/support/mock-notion-upstream.js';
+import { invalidateAdapterGrants } from '../src/upstream.js';
 import {
   BASE,
   barrier,
@@ -798,6 +805,89 @@ describe('Google Drive configured (D7)', () => {
       expect((await result).result).toEqual(opaque);
       expect(google.toolCalls.slice(mark).every(({ token }) => token !== newToken)).toBe(true);
       expect(stored()?.credentials.accountKeyHash).toBe(sha256('google-subject-switched'));
+    });
+  });
+
+  describe('grant and account consistency', () => {
+    it('reads session grants and pins the account from one database snapshot', async () => {
+      // A second server process sharing the SQLite file commits a different-account callback
+      // right after this process looked up the session's Drive grants.
+      const second = start(true);
+      const lookup = SessionResolver.prototype.lookup;
+      const spy = vi.spyOn(SessionResolver.prototype, 'lookup').mockImplementationOnce(function (
+        this: SessionResolver,
+        ...args
+      ) {
+        const session = lookup.apply(this, args);
+        const tokens = google.issueTokens('google-subject-switched');
+        const current = second.app.upstream.vault.loadCredentials(state.userId, 'gdrive');
+        if (!current) throw new Error('Missing Drive credential');
+        second.app.db.transaction((tx) => {
+          invalidateAdapterGrants(tx, state.userId, 'gdrive', now);
+          second.app.upstream.vault.saveCredentials(
+            state.userId,
+            'gdrive',
+            {
+              ...current.credentials,
+              ...tokens,
+              accountKeyHash: accountKeyHash('google-subject-switched'),
+            },
+            now,
+          );
+        });
+        return session;
+      });
+      const mark = google.toolCalls.length;
+      const outcome = await call(app, state.token, 'gdrive_read', { id: DOC });
+      spy.mockRestore();
+      second.app.db.$client.close();
+      expect(outcome.result.isError).toBe(true);
+      expect(outcome.text).not.toContain('Drive body text');
+      expect(google.toolCalls.slice(mark)).toEqual([]);
+    });
+
+    it('fails closed when the account switches away and back during a call', async () => {
+      const held = barrier();
+      const reached = barrier();
+      dispatcher.gate = async ({ name, args }, phase) => {
+        if (phase !== 'after' || name !== 'get_file_metadata' || args.fileId !== DOC) return;
+        dispatcher.gate = null;
+        reached.release();
+        await held.promise;
+      };
+      const result = call(app, state.token, 'gdrive_read', { id: DOC });
+      await reached.promise;
+      expect(await connectDrive(app.fetch, state.admin, google, 'google-subject-switched')).toBe(
+        '/ui/?connected=gdrive',
+      );
+      expect(await connectDrive(app.fetch, state.admin, google, SUBJECT)).toBe(
+        '/ui/?connected=gdrive',
+      );
+      expect(stored()?.credentials.accountKeyHash).toBe(sha256(SUBJECT));
+      expect(rulesOf(app, state.userId, 'gdrive')).toEqual([]);
+      const mark = google.toolCalls.length;
+      held.release();
+      const outcome = await result;
+      expect(outcome.result).toEqual(opaque);
+      expect(google.toolCalls.slice(mark)).toEqual([]);
+    });
+
+    it('keeps the disconnect local for an active credential without a verified fingerprint', async () => {
+      const current = stored();
+      if (!current?.credentials.revocationEndpoint) throw new Error('Missing Drive credential');
+      const { accountKeyHash: _omit, ...credentials } = current.credentials;
+      app.upstream.vault.saveCredentials(state.userId, 'gdrive', credentials, now);
+      const attempts = dispatcher.googleAttempts();
+      const revocations = google.counts.revoke;
+      const response = await app.fetch('/api/adapters/gdrive/disconnect', human(state.admin));
+      expect([response.status, await response.json()]).toEqual([
+        200,
+        { ok: true, upstreamRevoked: false },
+      ]);
+      expect(dispatcher.googleAttempts()).toBe(attempts);
+      expect(google.counts.revoke).toBe(revocations);
+      expect(stored()).toBeNull();
+      expect(rulesOf(app, state.userId, 'gdrive')).toEqual([]);
     });
   });
 });
