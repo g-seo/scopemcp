@@ -6,6 +6,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/adapter-sdk/package.json packages/adapter-sdk/
 COPY packages/core/package.json packages/core/
 COPY packages/adapter-notion/package.json packages/adapter-notion/
+COPY packages/adapter-gdrive/package.json packages/adapter-gdrive/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 RUN pnpm install --frozen-lockfile

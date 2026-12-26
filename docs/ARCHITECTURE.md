@@ -16,7 +16,7 @@
    - **Core Runtime이 OAuth·암호화 Token Vault·업스트림 MCP 전송·`read`/`write` 허용 목록 차단을 독점**한다.
    - 어댑터는 선언적 `manifest`와 **`async` 메서드 2개**(`browseScope`, `executeTool`)만 구현하며, 인자와 결과는 JSON으로 직렬화할 수 있어야 한다. 소속 판정과 0-Leak 마스킹의 정확성은 어댑터가 책임지고, 증명하지 못하면 `DENY`를 반환한다. 어댑터가 원시 OAuth 토큰이나 범용 `callTool` 권한을 직접 갖지 못하므로, 향후 외부 어댑터에 버그가 있어도 Core가 읽기 전용·감사·보안 경계를 강제할 수 있고 필요 시 워커/프로세스 격리로 무수정 전환이 가능하다.
 3. **어댑터 네임스페이스 도구 노출 (`<adapter>_<tool>`)**:
-   - `notion_search`, `notion_fetch`, `notion_query_database`, `drive_search`, `drive_read`처럼 어댑터별 전용 도구를 노출해 서비스 고유 스키마와 LLM 호출 정확도를 확보한다.
+   - `notion_search`, `notion_fetch`, `notion_query_database`, `gdrive_search`, `gdrive_read`처럼 어댑터별 전용 도구를 노출해 서비스 고유 스키마와 LLM 호출 정확도를 확보한다.
    - 어댑터 증가에 따른 컨텍스트 비대화는 **연결·활성화된 어댑터 도구만 동적 노출**하는 방식으로 제어한다.
 4. **테넌시·세션·인증의 3중 분리**:
    - 1인 셀프호스팅이라도 모든 핵심 테이블에 `user_id`를 필수 스코프로 강제한다.
@@ -226,9 +226,14 @@ export type AdapterToolOutcome =
 
 ### 4.4 `adapter-gdrive` 확장 설계 (Stage 2)
 
-- `drivemcp.googleapis.com/mcp/v1` 대상 읽기 전용 3개 도구(`get_file_metadata`, `read_file_content`, `search_files`) 선언.
-- `search_files`: `'<folderId>' in ancestors and trashed = false` 푸시다운.
-- `drive_read`: 조기 중단(Early-Stop) 조상 탐색 + 병렬 투기적 읽기(-40% WAN 지연) + `application/vnd.google-apps.shortcut` 감지 시 `shortcutDetails.targetId` 조상 이중 검증 필수.
+- 패키지 `@scopemcp/adapter-gdrive`, 어댑터 ID `gdrive`, `authSpec` `oauth2_gcp`(`drive.readonly`, `openid`). 게이트웨이 등록·OAuth·바인딩 UI는 후속 이슈에서 연결한다.
+- `drivemcp.googleapis.com/mcp/v1` 대상 읽기 전용 3개 도구(`get_file_metadata`, `read_file_content`, `search_files`)만 선언한다. 노출 도구는 `gdrive_search`, `gdrive_read` 2개이며 `includeComments` 인자는 노출하지 않는다.
+- 규칙 Selector: `resourceId`(대소문자 구분, `^[A-Za-z0-9_-]{1,128}$`, 리터럴 `root` 거부), `resourceType`(`file`·`folder`), `includeDescendants`. `browseScope`는 `root`·My Drive URL을 실제 루트 폴더 ID로 변환하고 휴지통 항목·바로가기를 거부한다.
+- `gdrive_search`: `includeDescendants: true` 폴더마다 `'<folderId>' in ancestors and trashed = false and fullText contains '<escaped>'` 푸시다운(동시성 max 4). 직접 파일 규칙은 라이브 제목과 로컬 비교하며 형제 항목을 나열하지 않는다. 모든 결과를 라이브 재검증한다.
+- `gdrive_read`: 조기 중단(Early-Stop) 조상 탐색 + 병렬 투기적 읽기(`read_file_content({ fileId, includeComments: false })`, 거부 시 본문 폐기). 본문은 `fileContent`만 사용하고 `commentThreads`는 버린다.
+- Shared Drive: `parentId`가 실제로 없을 때만 `sharedDriveId`(또는 `driveId`)로 대체하며, 해당 Shared Drive 루트가 승인된 경우에만 허용한다. 승인된 하위 폴더의 형제 폴더나 접근 불가한 중간 조상을 건너뛰지 않는다.
+- 바로가기(`application/vnd.google-apps.shortcut`): 바로가기 자체와 `shortcutDetails.targetId`(또는 `targetFileId`) 대상이 모두 범위 안에 있어야 한다. 체인·순환·폴더 대상은 거부한다. 탐색 한도는 `maxDepth = 10`, 후보당 `maxHops = 20`.
+- 0-Leak: 경로는 승인 경계부터만 표시하고, 증명되지 않은 Drive·Docs·Sheets·Slides 링크(라벨 포함)와 베어 URL을 `[masked]`로 치환한다.
 
 ---
 
@@ -427,7 +432,7 @@ scopemcp/
 │   ├── adapter-sdk/                  # ScopeAdapter 인터페이스, ScopeRule/Manifest 타입, 0-Leak 헬퍼, 적합성 테스트 스위트
 │   ├── core/                         # OAuth 2.1, Stateless MCP, SessionResolver, Action Gate, Approval, Audit, Vault, Drizzle DB
 │   ├── adapter-notion/               # Stage 1a 공식 Notion MCP 어댑터 (Top-Down Proof, Fan-out, 0-Leak Sanitizer)
-│   └── adapter-gdrive/               # (Stage 2에서 추가) 공식 Drive MCP 어댑터 (Early-Stop, Parallel Read, Shortcut 검증)
+│   └── adapter-gdrive/               # Stage 2 공식 Drive MCP 어댑터 (Early-Stop, Parallel Read, Shortcut 이중 검증; 게이트웨이 등록은 후속)
 ├── apps/
 │   ├── web/                          # React + Vite Control Plane UI (동적 어댑터 Selector, 승인, 감사 로그, 온보딩 체크리스트)
 │   └── server/                       # Hono 런타임 (Core + 어댑터 등록 + OAuth SSR 동의 화면 + apps/web 정적 서빙)
