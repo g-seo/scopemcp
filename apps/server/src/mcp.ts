@@ -17,6 +17,7 @@ import { issueBindTicket } from './bind.js';
 import { adapterStatuses } from './control-plane.js';
 import { authenticateBearer, profileMetadataUrl, profileResource } from './oauth.js';
 import {
+  classifyProtocolVersion,
   classifyRpcMethod,
   hashPrefix,
   httpMethodClass,
@@ -26,9 +27,22 @@ import {
 } from './protocol-debug.js';
 import { sha256Hex } from './security.js';
 
-const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
+const LEGACY_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
+const MCP_2026_VERSION = '2026-07-28';
+const SUPPORTED_PROTOCOL_VERSIONS = [MCP_2026_VERSION, ...LEGACY_PROTOCOL_VERSIONS];
+const PROTOCOL_VERSION_META_KEY = 'io.modelcontextprotocol/protocolVersion';
 const SERVER_INFO = { name: 'scopemcp', version: '0.0.0' };
 const CAPABILITIES = { tools: { listChanged: false } };
+// MCP 2026-07-28 result envelope fields. Legacy 2025-* results never carry them.
+const COMPLETE_RESULT = {
+  resultType: 'complete',
+  _meta: { 'io.modelcontextprotocol/serverInfo': SERVER_INFO },
+} as const;
+const CACHE_FIELDS = { ttlMs: 0, cacheScope: 'private' } as const;
+const HEADER_MISMATCH = -32020;
+const BASE64_SENTINEL = /^=\?base64\?(.*)\?=$/s;
+const CANONICAL_BASE64 =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})$/;
 const SCOPE_STATUS_TOOL = {
   name: 'scope_status',
   description: 'Check the gateway, adapter connections, and scope binding for this conversation.',
@@ -73,6 +87,24 @@ const SCOPE_REQUEST_EXPANSION_TOOL = {
 function asObject(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     return value as Record<string, unknown>;
+  }
+}
+
+/**
+ * Decodes an Mcp-Name header value. Plain values are returned unchanged. The MCP
+ * 2026-07-28 `=?base64?...?=` sentinel must wrap nonempty canonical standard Base64
+ * of valid UTF-8; anything else that starts like a sentinel is malformed (undefined).
+ */
+function decodeMcpName(value: string): string | undefined {
+  if (!value.startsWith('=?base64?')) return value;
+  const payload = BASE64_SENTINEL.exec(value)?.[1];
+  if (!payload || !CANONICAL_BASE64.test(payload)) return undefined;
+  const bytes = Buffer.from(payload, 'base64');
+  if (bytes.toString('base64') !== payload) return undefined;
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return undefined;
   }
 }
 
@@ -254,30 +286,61 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
     const { id, method } = request;
     diagnostics.method = method;
     diagnostics.params = request.params;
+    const params = asObject(request.params);
+    const meta = asObject(params?._meta);
+    const versionHeader = c.req.header('MCP-Protocol-Version');
+    const methodHeader = c.req.header('Mcp-Method');
+    const nameHeader = c.req.header('Mcp-Name');
+    const metaVersion =
+      meta && Object.hasOwn(meta, PROTOCOL_VERSION_META_KEY)
+        ? meta[PROTOCOL_VERSION_META_KEY]
+        : undefined;
+    const declaredVersion = versionHeader ?? metaVersion;
+    diagnostics.protocolVersion = classifyProtocolVersion(
+      declaredVersion,
+      SUPPORTED_PROTOCOL_VERSIONS,
+    );
+    // Optional mirrored headers may be omitted, but a present header must match the body
+    // exactly (case-sensitive) before anything is dispatched or mutated.
+    const nameValue = params?.name;
+    const mismatch =
+      (versionHeader !== undefined && metaVersion !== undefined && versionHeader !== metaVersion) ||
+      (methodHeader !== undefined && methodHeader !== method) ||
+      (nameHeader !== undefined &&
+        (typeof nameValue !== 'string' || decodeMcpName(nameHeader) !== nameValue));
+    const validId = id === null || typeof id === 'number' || typeof id === 'string';
+    if (mismatch) {
+      diagnostics.outcome = 'HEADER_MISMATCH';
+      return c.json(rpcError(HEADER_MISMATCH, 'Header mismatch', validId ? id : null), 400);
+    }
+
     if (!Object.hasOwn(request, 'id')) {
       diagnostics.outcome = 'NOTIFICATION_ACCEPTED';
       return c.body(null, 202);
     }
-    if (id !== null && typeof id !== 'number' && typeof id !== 'string') {
-      return c.json(rpcError(-32600, 'Invalid request'));
-    }
-    const params = asObject(request.params);
+    if (!validId) return c.json(rpcError(-32600, 'Invalid request'));
     diagnostics.outcome = 'OK';
+    const mcp2026 = declaredVersion === MCP_2026_VERSION;
     const respond = (result: Record<string, unknown>) => c.json({ jsonrpc: '2.0', id, result });
+    // tools/list and tools/call results get the 2026-07-28 envelope only when this request
+    // declared 2026-07-28. Other requests keep the exact legacy shape.
+    const respondTool = (result: Record<string, unknown>) =>
+      respond(mcp2026 ? { ...result, ...COMPLETE_RESULT } : result);
 
     switch (method) {
       case 'server/discover':
         return respond({
+          ...COMPLETE_RESULT,
           supportedVersions: SUPPORTED_PROTOCOL_VERSIONS,
           capabilities: CAPABILITIES,
-          serverInfo: SERVER_INFO,
+          ...CACHE_FIELDS,
         });
       case 'initialize': {
         const requested = params?.protocolVersion;
         const protocolVersion =
-          typeof requested === 'string' && SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
+          typeof requested === 'string' && LEGACY_PROTOCOL_VERSIONS.includes(requested)
             ? requested
-            : SUPPORTED_PROTOCOL_VERSIONS[0];
+            : LEGACY_PROTOCOL_VERSIONS[0];
         const transportId = randomUUID();
         diagnostics.protocolVersion = protocolVersion;
         diagnostics.issuedTransportId = transportId;
@@ -307,15 +370,16 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           ...(active.length ? [SCOPE_SETUP_TOOL, SCOPE_REQUEST_EXPANSION_TOOL] : []),
           ...exposed,
         ];
-        return respond({
-          tools:
-            profileSlug === null
-              ? tools.map((tool) => ({
-                  ...tool,
-                  inputSchema: withSessionTokenArg(tool.inputSchema),
-                }))
-              : tools,
-        });
+        const listed =
+          profileSlug === null
+            ? tools.map((tool) => ({
+                ...tool,
+                inputSchema: withSessionTokenArg(tool.inputSchema),
+              }))
+            : tools;
+        return respond(
+          mcp2026 ? { tools: listed, ...CACHE_FIELDS, ...COMPLETE_RESULT } : { tools: listed },
+        );
       }
       case 'tools/call': {
         const name = params?.name;
@@ -373,7 +437,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         if (resolved.error) {
           const { error, sessionId } = resolved;
           audit('DENY', error, sessionId);
-          return respond({
+          return respondTool({
             content: [{ type: 'text', text: `${error}: ${resolutionMessages[error]}` }],
             structuredContent: { error, ...(error === 'SESSION_REQUIRED' ? { manageUrl } : {}) },
             isError: true,
@@ -382,7 +446,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         const { binding, session } = resolved;
         const rateLimited = () => {
           audit('DENY', 'RATE_LIMITED', session?.id ?? null);
-          return respond({
+          return respondTool({
             content: [
               {
                 type: 'text',
@@ -396,7 +460,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         const notConfigured = () => {
           if (!binding) {
             audit('DENY', 'SCOPE_NOT_CONFIGURED', session?.id ?? null);
-            return respond({
+            return respondTool({
               content: [
                 {
                   type: 'text',
@@ -410,7 +474,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           const ticket = issueBindTicket(ctx, token.userId, binding);
           if (ticket.error) return rateLimited();
           audit('DENY', 'SCOPE_NOT_CONFIGURED', session?.id ?? null);
-          return respond({
+          return respondTool({
             content: [
               {
                 type: 'text',
@@ -429,7 +493,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           if (!binding) {
             if (session?.status !== 'active') return notConfigured();
             audit('ALLOW', 'SCOPE_MANAGED_IN_UI', session.id);
-            return respond({
+            return respondTool({
               content: [
                 { type: 'text', text: `Manage this session's document scope at ${manageUrl}.` },
               ],
@@ -440,7 +504,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           const ticket = issueBindTicket(ctx, token.userId, binding);
           if (ticket.error) return rateLimited();
           audit('ALLOW', 'BIND_TICKET_ISSUED', session?.id ?? null);
-          return respond({
+          return respondTool({
             content: [
               {
                 type: 'text',
@@ -462,7 +526,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           if (request.error === 'SCOPE_NOT_CONFIGURED') return notConfigured();
           if (request.error === 'INVALID_REQUEST') {
             audit('DENY', 'INVALID_ARGS', session.id);
-            return respond({
+            return respondTool({
               content: [
                 {
                   type: 'text',
@@ -475,7 +539,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           }
           if (request.error === 'ALREADY_ALLOWED') {
             audit('DENY', 'ALREADY_ALLOWED', session.id);
-            return respond({
+            return respondTool({
               content: [
                 {
                   type: 'text',
@@ -488,7 +552,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           }
           const { requestId, approvalUrl } = request;
           diagnostics.outcome = 'PENDING_USER_APPROVAL';
-          return respond({
+          return respondTool({
             content: [
               {
                 type: 'text',
@@ -517,7 +581,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
             sessionCaps: ctx.sessionCaps.forSession(session.id),
           });
           diagnostics.outcome = result.isError ? 'ADAPTER_ERROR' : 'ADAPTER_OK';
-          return respond(result);
+          return respondTool(result);
         }
         audit('ALLOW', 'OK', session?.id ?? null);
         const status = {
@@ -541,7 +605,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
               }
             : { binding: binding?.bindingKind, status: 'unbound' },
         };
-        return respond({
+        return respondTool({
           content: [{ type: 'text', text: JSON.stringify(status) }],
           structuredContent: status,
           isError: false,
