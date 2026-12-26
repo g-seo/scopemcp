@@ -10,6 +10,9 @@ agent can then search and read only those, live from the original service.
 > `_meta["com.anthropic/session"]` and `_meta["openai/session"]`. Profile URLs and signed
 > session codes support clients without host session metadata. Use the web UI to manage scopes,
 > decide expansion requests, and review metadata-only audit logs.
+>
+> Stage 2 is in progress. The `@scopemcp/adapter-gdrive` package implements the Google Drive
+> adapter, but the gateway does not register it yet, so Google Drive cannot be connected.
 
 ```text
 Claude / ChatGPT -> ScopeMCP (OAuth 2.1 + policy gateway) -> Notion MCP / Google Drive MCP
@@ -130,6 +133,7 @@ volume.
 | `packages/adapter-sdk`    | Contract between the core and the service adapters             |
 | `packages/core`           | Adapter registry, database, token vault and upstream transport |
 | `packages/adapter-notion` | Notion adapter for scope browsing, search, fetch and queries   |
+| `packages/adapter-gdrive` | Google Drive adapter for scope browsing, search and reads      |
 | `apps/server`             | Gateway server                                                 |
 | `apps/web`                | Control plane web UI                                           |
 
@@ -156,6 +160,44 @@ volume.
   omits it, the token inherits the resource approved at `/authorize`. With
   `SCOPEMCP_DEBUG_PROTOCOL=1`, the `resourceParamPresent` and `resolvedResource` fields show
   which case occurred.
+
+After the gateway registers the Google Drive adapter, verify it with a real Google account:
+
+- Call `get_file_metadata`, `read_file_content` and `search_files` on
+  `drivemcp.googleapis.com` and compare the responses with the parser in
+  `packages/adapter-gdrive/src/drive-format.ts`. Check the `fileContent`, `commentThreads`,
+  `textFormattingNotSupported`, `parentId`, `sharedDriveId` and `shortcutDetails` fields.
+  Confirm that `search_files` accepts the `parentId = '<id>'` and `'<id>' in ancestors`
+  queries.
+- Browse `root` and a My Drive URL. Verify that the stored rule holds the concrete root
+  folder ID.
+- In a Shared Drive, approve one subfolder. Verify that its files are readable and that a
+  sibling folder, the Shared Drive root and files that omit `parentId` are denied. Then
+  approve the Shared Drive root and verify that its files become readable.
+- Put a shortcut to an outside file in an approved folder, and a shortcut to an approved
+  file in an outside folder. Verify that `gdrive_read` and `gdrive_search` deny both.
+- Add a comment to an approved Google Doc. Verify that `gdrive_read` returns the body
+  without the comment text.
+
+### Google Drive adapter
+
+`@scopemcp/adapter-gdrive` (adapter ID `gdrive`) uses the official Drive MCP server at
+`https://drivemcp.googleapis.com/mcp/v1` with the `drive.readonly` and `openid` scopes. It
+calls only `get_file_metadata`, `read_file_content` and `search_files`, and exposes two
+tools:
+
+- `gdrive_search` searches the approved folders with `'<folderId>' in ancestors` and
+  verifies every hit against live metadata.
+- `gdrive_read` returns the body text of one file. It always calls `read_file_content` with
+  `includeComments: false` and never returns comments.
+
+A rule selects a file or folder by its exact, case-sensitive ID. Browsing `root` or a My
+Drive URL stores the concrete root folder ID, never the literal `root`. Each read walks
+live parent folders and stops at the nearest approved folder. A Shared Drive ID can stand
+in for a missing parent only when that Shared Drive root is approved. A shortcut is readable
+only when both the shortcut and its target are in scope. Links to Drive, Docs, Sheets and
+Slides files outside the proven scope are replaced with `[masked]`. The tests run against a
+mock Drive MCP server that follows Google's published response schemas.
 
 ## Documents
 
