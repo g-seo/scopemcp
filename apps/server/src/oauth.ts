@@ -5,6 +5,14 @@ import type { Context, Hono } from 'hono';
 import { html } from 'hono/html';
 import type { GatewayContext } from './app.js';
 import { checkCsrf, readHumanSession, readJson } from './control-plane.js';
+import {
+  type AuthMethodClass,
+  classifyAuthMethod,
+  classifyGrantType,
+  classifyResource,
+  type ProtocolEvent,
+  redirectHosts,
+} from './protocol-debug.js';
 import { pkceChallengeS256, randomToken, safeEqual, sha256Hex } from './security.js';
 
 const { oauthAuthorizationCodes, oauthClients, oauthTokens } = schema;
@@ -184,6 +192,15 @@ function matchesCode(
   );
 }
 
+/** Classifies the client authentication a /token request attempted, without reading secrets. */
+function attemptedAuthMethod(c: Context, params: URLSearchParams | null): AuthMethodClass {
+  const authorization = c.req.header('Authorization');
+  if (authorization !== undefined) {
+    return /^Basic(?:\s|$)/i.test(authorization) ? 'client_secret_basic' : 'unknown';
+  }
+  return params?.has('client_secret') ? 'client_secret_post' : 'none';
+}
+
 type ClientAuthentication =
   | { client: typeof oauthClients.$inferSelect }
   | { status: 400 | 401; error: 'invalid_request' | 'invalid_client'; basic: boolean };
@@ -265,23 +282,48 @@ export function authenticateBearer(
 
 export function registerOAuth(app: Hono, ctx: GatewayContext) {
   const { publicBaseUrl, mcpResource } = ctx;
-  const protectedResource = (c: Context, resource: string) =>
-    c.json({
+  const log = (event: ProtocolEvent) => ctx.protocolLog?.(event);
+  const resourceClass = (resource: string | null | undefined) =>
+    classifyResource(resource, mcpResource);
+  type DiscoveryEndpoint = Extract<ProtocolEvent, { event: 'oauth.discovery' }>['endpoint'];
+  const protectedResource = (c: Context, endpoint: DiscoveryEndpoint, resource: string | null) => {
+    log({
+      event: 'oauth.discovery',
+      endpoint,
+      status: resource === null ? 404 : 200,
+      resolvedResource: resourceClass(resource),
+    });
+    if (resource === null) return c.json({ error: 'not_found' }, 404);
+    return c.json({
       resource,
       authorization_servers: [publicBaseUrl],
       bearer_methods_supported: ['header'],
       scopes_supported: [SCOPE],
       resource_name: 'ScopeMCP',
     });
-  app.get('/.well-known/oauth-protected-resource', (c) => protectedResource(c, mcpResource));
-  app.get('/.well-known/oauth-protected-resource/mcp', (c) => protectedResource(c, mcpResource));
+  };
+  app.get('/.well-known/oauth-protected-resource', (c) =>
+    protectedResource(c, '/.well-known/oauth-protected-resource', mcpResource),
+  );
+  app.get('/.well-known/oauth-protected-resource/mcp', (c) =>
+    protectedResource(c, '/.well-known/oauth-protected-resource/mcp', mcpResource),
+  );
   app.get('/.well-known/oauth-protected-resource/mcp/p/:slug', (c) => {
     const slug = c.req.param('slug');
-    if (!isProfileSlug(slug)) return c.json({ error: 'not_found' }, 404);
-    return protectedResource(c, profileResource(ctx, slug));
+    return protectedResource(
+      c,
+      '/.well-known/oauth-protected-resource/mcp/p/:slug',
+      isProfileSlug(slug) ? profileResource(ctx, slug) : null,
+    );
   });
-  app.get('/.well-known/oauth-authorization-server', (c) =>
-    c.json({
+  app.get('/.well-known/oauth-authorization-server', (c) => {
+    log({
+      event: 'oauth.discovery',
+      endpoint: '/.well-known/oauth-authorization-server',
+      status: 200,
+      resolvedResource: null,
+    });
+    return c.json({
       issuer: publicBaseUrl,
       authorization_endpoint: `${publicBaseUrl}/authorize`,
       token_endpoint: `${publicBaseUrl}/token`,
@@ -292,13 +334,33 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
       token_endpoint_auth_methods_supported: TOKEN_AUTH_METHODS,
       scopes_supported: [SCOPE],
       authorization_response_iss_parameter_supported: true,
-    }),
-  );
+    });
+  });
 
   app.post('/register', async (c) => {
     c.header('Cache-Control', 'no-store');
+    const event: Extract<ProtocolEvent, { event: 'oauth.register' }> = {
+      event: 'oauth.register',
+      status: 0,
+      error: null,
+      authMethod: null,
+      redirectHosts: null,
+    };
+    const response = await register(c, event);
+    event.status = response.status;
+    log(event);
+    return response;
+  });
+
+  async function register(
+    c: Context,
+    event: Extract<ProtocolEvent, { event: 'oauth.register' }>,
+  ): Promise<Response> {
     const { body, response } = await readJson(c);
-    if (response) return response;
+    if (response) {
+      event.error = response.status === 415 ? 'unsupported_media_type' : 'invalid_request';
+      return response;
+    }
     const {
       redirect_uris: redirectUris,
       grant_types: grantTypes,
@@ -309,16 +371,22 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
       redirectUris.length < 1 ||
       redirectUris.length > 10 ||
       !redirectUris.every((uri) => typeof uri === 'string' && isAllowedRedirectUri(uri))
-    )
+    ) {
+      event.error = 'invalid_redirect_uri';
       return c.json({ error: 'invalid_redirect_uri' }, 400);
+    }
+    event.redirectHosts = redirectHosts(redirectUris);
     const requestedMethod = body.token_endpoint_auth_method ?? 'none';
     const authMethod = TOKEN_AUTH_METHODS.find((method) => method === requestedMethod);
+    event.authMethod = classifyAuthMethod(requestedMethod, TOKEN_AUTH_METHODS);
     if (
       (grantTypes !== undefined && !isSupportedList(grantTypes, GRANT_TYPES)) ||
       (responseTypes !== undefined && !isSupportedList(responseTypes, RESPONSE_TYPES)) ||
       !authMethod
-    )
+    ) {
+      event.error = 'invalid_client_metadata';
       return c.json({ error: 'invalid_client_metadata' }, 400);
+    }
 
     const clientId = randomUUID();
     const clientSecret = authMethod === 'none' ? null : `smcp_cs_${randomToken()}`;
@@ -349,15 +417,48 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
       },
       201,
     );
+  }
+
+  type ConsentEvent = Extract<ProtocolEvent, { event: 'oauth.authorize' | 'oauth.approve' }>;
+  const consentEvent = (event: ConsentEvent['event']): ConsentEvent => ({
+    event,
+    status: 0,
+    error: null,
+    outcome: null,
+    resourceParamPresent: false,
+    resolvedResource: null,
+    redirectHosts: null,
+  });
+  const validatedConsent = (
+    event: ConsentEvent,
+    result: ReturnType<typeof validateAuthorizeParams>,
+  ) => {
+    if (result.client) {
+      event.resolvedResource = resourceClass(result.resource);
+      event.redirectHosts = redirectHosts([result.redirectUri]);
+    } else {
+      event.error = result.error;
+    }
+  };
+
+  app.get('/authorize', async (c) => {
+    const event = consentEvent('oauth.authorize');
+    const response = await authorize(c, event);
+    event.status = response.status;
+    log(event);
+    return response;
   });
 
-  app.get('/authorize', (c) => {
+  async function authorize(c: Context, event: ConsentEvent): Promise<Response> {
     setConsentHeaders(c);
     const url = new URL(c.req.url);
+    event.resourceParamPresent = url.searchParams.has('resource');
     const result = validateAuthorizeParams(url.searchParams, ctx);
+    validatedConsent(event, result);
     if (!result.client) return c.json(result, 400);
     const session = readHumanSession(c, ctx);
     if (!session) {
+      event.outcome = 'login_required';
       const login = `/ui/login?next=${encodeURIComponent(url.pathname + url.search)}`;
       return c.html(
         html`<!doctype html><html lang="ko"><meta charset="utf-8">
@@ -378,6 +479,7 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
       ...(result.state === null ? {} : { state: result.state }),
       csrf_token: session.csrfSecret,
     };
+    event.outcome = 'consent_shown';
     return c.html(html`<!doctype html><html lang="ko"><meta charset="utf-8">
       <title>ScopeMCP 연결 승인</title><main><h1>ScopeMCP 연결 승인</h1>
       <p><strong>${result.client.clientName}</strong>에서 연결을 요청했습니다.</p>
@@ -387,21 +489,37 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
         <button name="action" value="approve">승인</button>
         <button name="action" value="deny">거부</button>
       </form></main></html>`);
-  });
+  }
 
   app.post('/authorize/approve', async (c) => {
+    const event = consentEvent('oauth.approve');
+    const response = await approve(c, event);
+    event.status = response.status;
+    log(event);
+    return response;
+  });
+
+  async function approve(c: Context, event: ConsentEvent): Promise<Response> {
     setConsentHeaders(c);
     const params = await readForm(c);
+    event.resourceParamPresent = params?.has('resource') ?? false;
     const session = readHumanSession(c, ctx);
-    if (!session) return c.json({ error: 'unauthenticated' }, 401);
-    if (!params || !checkCsrf(params.get('csrf_token'), session))
+    if (!session) {
+      event.error = 'unauthenticated';
+      return c.json({ error: 'unauthenticated' }, 401);
+    }
+    if (!params || !checkCsrf(params.get('csrf_token'), session)) {
+      event.error = 'csrf_invalid';
       return c.json({ error: 'csrf_invalid' }, 403);
+    }
     const result = validateAuthorizeParams(params, ctx);
+    validatedConsent(event, result);
     if (!result.client) return c.json(result, 400);
     const redirect = new URL(result.redirectUri);
     redirect.searchParams.set('iss', publicBaseUrl);
     if (result.state !== null) redirect.searchParams.set('state', result.state);
     if (params.get('action') === 'deny') {
+      event.outcome = 'access_denied';
       redirect.searchParams.set('error', 'access_denied');
       return c.redirect(redirect.href);
     }
@@ -424,17 +542,44 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
       })
       .run();
     redirect.searchParams.set('code', code);
+    event.outcome = 'code_issued';
     return c.redirect(redirect.href);
-  });
+  }
 
   app.post('/token', async (c) => {
+    const event: Extract<ProtocolEvent, { event: 'oauth.token' }> = {
+      event: 'oauth.token',
+      status: 0,
+      error: null,
+      grantType: null,
+      authMethod: 'none',
+      resourceParamPresent: false,
+      resolvedResource: null,
+    };
+    const response = await token(c, event);
+    event.status = response.status;
+    log(event);
+    return response;
+  });
+
+  async function token(
+    c: Context,
+    event: Extract<ProtocolEvent, { event: 'oauth.token' }>,
+  ): Promise<Response> {
     c.header('Cache-Control', 'no-store');
     c.header('Pragma', 'no-cache');
     const params = await readForm(c);
-    if (!params || !hasUniqueParams(params)) return c.json({ error: 'invalid_request' }, 400);
+    event.authMethod = attemptedAuthMethod(c, params);
+    event.resourceParamPresent = params?.has('resource') ?? false;
+    event.grantType = classifyGrantType(params?.get('grant_type') ?? null, GRANT_TYPES);
+    if (!params || !hasUniqueParams(params)) {
+      event.error = 'invalid_request';
+      return c.json({ error: 'invalid_request' }, 400);
+    }
     const authentication = authenticateClient(c, params, ctx);
     if ('error' in authentication) {
       const { basic, error, status } = authentication;
+      event.error = error;
       if (basic) c.header('WWW-Authenticate', 'Basic realm="ScopeMCP"');
       return c.json({ error }, status);
     }
@@ -442,6 +587,8 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
 
     const grant = params.get('grant_type');
     const now = ctx.now();
+    // Only the resource bound to the issued tokens leaves the transaction, for diagnostics.
+    let issuedResource: string | null = null;
     const requested = params.get('resource');
     const resource = requested === null ? undefined : resolveResource(requested, ctx);
     const result = ctx.db.transaction(
@@ -465,6 +612,7 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
           if (!matchesCode(code, client.clientId, params, now)) return { error: 'invalid_grant' };
           if (resource !== undefined && resource !== code.resource)
             return { error: 'invalid_target' };
+          issuedResource = code.resource;
           return issueTokens(tx, code, now);
         }
 
@@ -487,12 +635,18 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
             .set({ revokedAt: now })
             .where(eq(oauthTokens.tokenHash, tokenHash))
             .run();
+          issuedResource = token.resource;
           return issueTokens(tx, token, now);
         }
         return { error: 'unsupported_grant_type' };
       },
       { behavior: 'immediate' },
     );
-    return c.json(result, 'error' in result ? 400 : 200);
-  });
+    if ('error' in result) {
+      event.error = result.error;
+      return c.json(result, 400);
+    }
+    event.resolvedResource = resourceClass(issuedResource);
+    return c.json(result, 200);
+  }
 }

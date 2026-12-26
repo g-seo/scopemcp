@@ -5,7 +5,16 @@ import { beforeAll, expect, it } from 'vitest';
 import { makeApp } from './helpers.js';
 
 const webDist = fileURLToPath(new URL('../../web/dist', import.meta.url));
+const sessionsPage = fileURLToPath(
+  new URL('../../web/src/pages/SessionsPage.tsx', import.meta.url),
+);
+const SLUG_TAKEN =
+  '이미 사용 중인 슬러그입니다. 철회된 프로파일이라면 아래 목록에서 범위 편집으로 다시 활성화하세요.';
+const REVOKED_PROFILE_HINT =
+  '철회된 프로파일입니다. 같은 슬러그는 새로 만들 수 없으며, 범위 편집에서 문서를 다시 저장하면 활성화됩니다.';
 const required = [
+  SLUG_TAKEN,
+  REVOKED_PROFILE_HINT,
   'Claude와 ChatGPT 설정에서 Notion 내장 커넥터를 끄세요. 내장 커넥터는 ScopeMCP 범위를 거치지 않습니다.',
   'Claude와 ChatGPT의 통합 검색을 끄세요. 통합 검색은 연결된 서비스 전체를 검색할 수 있습니다.',
   'Claude와 ChatGPT의 교차 채팅 메모리를 끄세요. 다른 대화의 내용이 이 대화로 넘어올 수 있습니다.',
@@ -90,4 +99,43 @@ it('serves the built UI and JavaScript through the gateway', async () => {
   } finally {
     app.db.$client.close();
   }
+});
+
+function between(source: string, start: string, end: string) {
+  const from = source.indexOf(start);
+  expect(from, start).toBeGreaterThanOrEqual(0);
+  const to = source.indexOf(end, from + start.length);
+  expect(to, end).toBeGreaterThan(from);
+  return source.slice(from, to + end.length);
+}
+
+it('validates the slug in createProfile instead of with outside-form input attributes', () => {
+  const source = readFileSync(sessionsPage, 'utf8');
+  const input = between(source, '<input\n                value={slug}', '/>');
+  expect(input).toContain('onChange={(event) => setSlug(event.target.value)}');
+  expect(input).toContain('maxLength={64}');
+  expect(input).not.toMatch(/\brequired\b/);
+  expect(input).not.toMatch(/\bpattern\b/);
+
+  const createProfile = between(source, 'async function createProfile(', '\n  }\n');
+  const validation = createProfile.search(/new RegExp\(`\^\$\{SLUG_PATTERN\}\$`\)\.test\(slug\)/);
+  const request = createProfile.indexOf("api<{ mcpUrl: string; error?: string }>('/api/profiles'");
+  expect(validation).toBeGreaterThanOrEqual(0);
+  expect(request).toBeGreaterThan(validation);
+  expect(createProfile.slice(validation, request)).toContain('setError(INVALID_SLUG);');
+  const conflict = between(createProfile, 'if (status === 409) {', '}');
+  expect(conflict).toContain(`'${SLUG_TAKEN}'`);
+  expect(conflict).toContain('setError(');
+});
+
+it('shows the revoked-profile hint on the card before the scope editor opens', () => {
+  const source = readFileSync(sessionsPage, 'utf8');
+  const card = between(source, '{sessions?.map((session) => {', '\n      })}');
+  const guard = "{bindingKind === 'profile_url' && session.status === 'revoked' && (";
+  const hint = between(card, guard, ')}');
+  expect(hint).toContain(`'${REVOKED_PROFILE_HINT}'`);
+  const editor = card.indexOf('{editing === session.id && (');
+  expect(editor).toBeGreaterThan(card.indexOf(guard));
+  expect(card.slice(editor)).not.toContain(REVOKED_PROFILE_HINT);
+  expect(card.split(REVOKED_PROFILE_HINT)).toHaveLength(2);
 });

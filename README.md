@@ -53,6 +53,17 @@ On first run, open `/ui/setup` to create the admin account. The MCP endpoint is
 `PUBLIC_BASE_URL` to your public HTTPS origin for remote clients such as Claude and ChatGPT.
 To change the settings, copy [.env.example](.env.example) to `.env`.
 
+Set `SCOPEMCP_DEBUG_PROTOCOL=1` (or `true`) to turn on opt-in protocol debug logging. It is
+off by default and logs metadata only. It never logs tokens, client secrets, auth codes,
+PKCE values, cookies, CSRF tokens, raw session keys, `session_token` codes, tool arguments,
+or document titles, bodies and snippets. The variable accepts only `1`, `0`, `true` or
+`false`. Each OAuth discovery, registration, consent and token request, and each MCP HTTP
+401/405 response and JSON-RPC request, writes one JSON line to stdout. A line holds
+allowlisted method, tool, grant and auth-method names, validated redirect hosts, whether
+`resource` was sent and the effective resource (`/mcp` or `/mcp/p/:slug`), and 12-character
+SHA-256 prefixes of host session keys and `Mcp-Session-Id`. Unrecognized caller strings are
+logged as `unknown`.
+
 After 10 failed sign-ins for one email, or 200 failed sign-ins in total, within 15 minutes,
 `/api/login` returns HTTP 429 until the window passes. Lockouts are kept in memory, so
 restarting the server clears them.
@@ -140,8 +151,11 @@ volume.
 - In one ChatGPT chat, request a scope expansion and approve it in the web UI. Verify that
   the chat can read the added document, then revoke the rule and verify that access ends.
 - Try a `/mcp/p/<slug>` Profile URL in ChatGPT and record whether the OAuth flow sends the
-  exact URL as the RFC 8707 `resource`. If it omits the parameter, verify that the
-  profile endpoint returns HTTP 401.
+  exact URL as the RFC 8707 `resource`. If `/authorize` omits the parameter, the token is
+  bound to `/mcp`, so verify that the profile endpoint returns HTTP 401. If only `/token`
+  omits it, the token inherits the resource approved at `/authorize`. With
+  `SCOPEMCP_DEBUG_PROTOCOL=1`, the `resourceParamPresent` and `resolvedResource` fields show
+  which case occurred.
 
 ## Documents
 

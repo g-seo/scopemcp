@@ -8,6 +8,7 @@ import { registerBindRoutes } from './bind.js';
 import { registerControlPlane } from './control-plane.js';
 import { registerMcp } from './mcp.js';
 import { registerOAuth } from './oauth.js';
+import { type ProtocolLogger, resolveProtocolLogger } from './protocol-debug.js';
 import { registerFallbackSessionRoutes } from './session-fallbacks.js';
 import { registerSessionRoutes } from './sessions.js';
 import { registerUpstreamRoutes, type UpstreamServices } from './upstream.js';
@@ -58,11 +59,26 @@ export interface AppDependencies {
   sessionCaps?: SessionCapsStore;
   upstream: UpstreamServices;
   notionMcpUrl?: string;
+  /**
+   * Maximum signed-session transport records kept per user, shared across all of that
+   * user's OAuth clients. The oldest record is evicted first.
+   */
+  transportSessionLimitPerUser?: number;
+  /** Enables metadata-only protocol diagnostics (SCOPEMCP_DEBUG_PROTOCOL). */
+  debugProtocol?: boolean;
+  /** Receives protocol diagnostics when enabled. Defaults to structured console output. */
+  protocolLogger?: ProtocolLogger;
 }
 
-export type GatewayContext = Required<Omit<AppDependencies, 'webDist' | 'notionMcpUrl'>> & {
+export const TRANSPORT_SESSION_LIMIT_PER_USER = 1_000;
+
+export type GatewayContext = Required<
+  Omit<AppDependencies, 'webDist' | 'notionMcpUrl' | 'debugProtocol' | 'protocolLogger'>
+> & {
   mcpResource: string;
   notionMcpUrl?: string;
+  /** Present only when protocol diagnostics are enabled. */
+  protocolLog: ProtocolLogger | null;
 };
 
 export function createApp({
@@ -75,7 +91,13 @@ export function createApp({
   sessionCaps = createSessionCaps(),
   upstream,
   notionMcpUrl,
+  transportSessionLimitPerUser = TRANSPORT_SESSION_LIMIT_PER_USER,
+  debugProtocol = false,
+  protocolLogger,
 }: AppDependencies): Hono {
+  if (!Number.isSafeInteger(transportSessionLimitPerUser) || transportSessionLimitPerUser < 1) {
+    throw new Error('transportSessionLimitPerUser must be a positive safe integer');
+  }
   const ctx: GatewayContext = {
     db,
     publicBaseUrl,
@@ -86,6 +108,8 @@ export function createApp({
     sessionCaps,
     upstream,
     notionMcpUrl,
+    transportSessionLimitPerUser,
+    protocolLog: resolveProtocolLogger(debugProtocol, protocolLogger),
   };
   const app = new Hono();
 

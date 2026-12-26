@@ -107,7 +107,9 @@ export function SessionsPage() {
         csrfToken,
       });
       if (status === 409) {
-        setError('이미 사용 중인 슬러그입니다.');
+        setError(
+          '이미 사용 중인 슬러그입니다. 철회된 프로파일이라면 아래 목록에서 범위 편집으로 다시 활성화하세요.',
+        );
         return;
       }
       if (status === 400 && data.error === 'invalid_slug') {
@@ -204,8 +206,6 @@ export function SessionsPage() {
               <input
                 value={slug}
                 onChange={(event) => setSlug(event.target.value)}
-                required
-                pattern={SLUG_PATTERN}
                 maxLength={64}
                 disabled={busy}
               />
@@ -269,6 +269,13 @@ export function SessionsPage() {
             {bindingKind === 'profile_url' && profileUrl && (
               <p>
                 <code>{profileUrl}</code> <CopyButton value={profileUrl} label="URL 복사" />
+              </p>
+            )}
+            {bindingKind === 'profile_url' && session.status === 'revoked' && (
+              <p>
+                {
+                  '철회된 프로파일입니다. 같은 슬러그는 새로 만들 수 없으며, 범위 편집에서 문서를 다시 저장하면 활성화됩니다.'
+                }
               </p>
             )}
             {bindingKind === 'signed_token' && (

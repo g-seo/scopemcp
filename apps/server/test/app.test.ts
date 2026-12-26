@@ -38,6 +38,25 @@ describe('createApp', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it.each([0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects transportSessionLimitPerUser=%s',
+    (transportSessionLimitPerUser) => {
+      expect(() =>
+        createApp({
+          db,
+          webDist: dir,
+          publicBaseUrl: BASE,
+          adapters: new AdapterRegistry(),
+          upstream: createUpstreamServices({
+            db,
+            vaultKeyring: loadVaultKeyring({ databasePath: ':memory:' }),
+          }),
+          transportSessionLimitPerUser,
+        }),
+      ).toThrow('transportSessionLimitPerUser must be a positive safe integer');
+    },
+  );
+
   it('reports health from the database state', async () => {
     const healthy = await app.request('/healthz');
     expect(healthy.status).toBe(200);

@@ -46,13 +46,14 @@ let workspace: ReturnType<typeof createNotionWorkspace>;
 let admin: Awaited<ReturnType<typeof setupAdmin>>;
 let now: number;
 
-function open(vaultKeyring = keyring('old', firstKey)) {
+function open(vaultKeyring = keyring('old', firstKey), transportSessionLimitPerUser?: number) {
   return makeApp({
     dbPath: join(dir, 'scopes.db'),
     clock: () => now,
     notionMcpUrl: mock.mcpUrl,
     fetch: mock.fetch,
     vaultKeyring,
+    transportSessionLimitPerUser,
   });
 }
 
@@ -90,7 +91,9 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const post = (path: string, body?: object) => app.fetch(path, human(admin, { body }));
+type Human = Awaited<ReturnType<typeof setupAdmin>>;
+const post = (path: string, body?: object, as: Human = admin) =>
+  app.fetch(path, human(as, { body }));
 
 async function createProfile(slug: string, root: string) {
   const response = await post('/api/profiles', { slug, ...ruleBody(root) });
@@ -105,11 +108,12 @@ async function createProfile(slug: string, root: string) {
   return profile;
 }
 
-async function createSigned(root: string) {
-  const response = await post('/api/signed-sessions', {
-    label: '  Test scope  ',
-    ...ruleBody(root),
-  });
+async function createSigned(root: string, as: Human = admin) {
+  const response = await post(
+    '/api/signed-sessions',
+    { label: '  Test scope  ', ...ruleBody(root) },
+    as,
+  );
   expect(response.status).toBe(201);
   const session = (await response.json()) as { id: string; sessionToken: string };
   expect(session).toMatchObject({
@@ -132,7 +136,7 @@ type ToolResult = {
   structuredContent?: object;
 };
 
-async function call(token: string, name: string, args: object = {}, options: CallOptions = {}) {
+async function rpc(token: string, name: string, args: object = {}, options: CallOptions = {}) {
   const { path = '/mcp', meta, transportId } = options;
   const response = await mcpAt(
     app.fetch,
@@ -147,7 +151,22 @@ async function call(token: string, name: string, args: object = {}, options: Cal
     transportId ? { 'Mcp-Session-Id': transportId } : undefined,
   );
   expect(response.status).toBe(200);
-  return ((await response.json()) as { result: ToolResult }).result;
+  return (await response.json()) as {
+    jsonrpc: '2.0';
+    id: number;
+    result?: ToolResult;
+    error?: { code: number; message: string };
+  };
+}
+
+async function call(token: string, name: string, args: object = {}, options: CallOptions = {}) {
+  const { result } = await rpc(token, name, args, options);
+  if (!result) throw new Error('Expected a tool result');
+  return result;
+}
+
+function externalKey(id: string) {
+  return app.db.select().from(workSessions).where(eq(workSessions.id, id)).get()?.externalKey;
 }
 
 function audit() {
@@ -482,4 +501,151 @@ it('requires a human cookie and CSRF on fallback APIs, protects ownership and ke
   });
   expect(await app.db.$count(bindTickets)).toBe(tickets);
   expect((await post('/api/sessions/browse', { ...browseBody, url: 'invalid' })).status).toBe(400);
+});
+
+it('caps transport hopping records per user across OAuth clients with FIFO eviction', async () => {
+  app.db.$client.close();
+  app = open(undefined, 2);
+  const other = await loginOtherHuman(app);
+  const userA = await access();
+  const a1 = await createSigned(rootA);
+  const a2 = await createSigned(rootB);
+  const clientB1 = await tokensFor(app.fetch, other, `${BASE}/mcp`);
+  const clientB2 = await tokensFor(app.fetch, other, `${BASE}/mcp`);
+  const [b1Token, b2Token] = [clientB1.tokens.access_token, clientB2.tokens.access_token];
+  const b1 = await createSigned(rootA, other);
+  const b2 = await createSigned(rootB, other);
+  const status = (token: string, session: { sessionToken: string }, transportId: string) =>
+    call(token, 'scope_status', { session_token: session.sessionToken }, { transportId });
+  const allow = async (token: string, session: { sessionToken: string }, transportId: string) =>
+    expect((await status(token, session, transportId)).isError).toBe(false);
+
+  await allow(userA.accessToken, a1, 'transport-a');
+  await allow(b1Token, b1, 'transport-b1');
+  await allow(b2Token, b2, 'transport-b2');
+  // A repeat must not refresh insertion order, so the cap stays FIFO rather than LRU.
+  await allow(b1Token, b1, 'transport-b1');
+  // The third distinct record for user B evicts only user B's oldest record.
+  await allow(b1Token, b1, 'transport-b3');
+
+  await deny('SESSION_HOPPING_DETECTED', () => status(userA.accessToken, a2, 'transport-a'), a2.id);
+  expect(externalKey(a2.id)).toBe(a2.id);
+
+  // Reset client ownership so only the transport records decide the next attempts.
+  for (const session of [b1, b2]) {
+    expect((await post(`/api/sessions/${session.id}/reset-client`, undefined, other)).status).toBe(
+      200,
+    );
+  }
+  await deny('SESSION_HOPPING_DETECTED', () => status(b2Token, b1, 'transport-b2'), b1.id);
+  await deny('SESSION_HOPPING_DETECTED', () => status(b1Token, b2, 'transport-b3'), b2.id);
+  expect([externalKey(b1.id), externalKey(b2.id)]).toEqual([b1.id, b2.id]);
+  await allow(b1Token, b2, 'transport-b1');
+  expect(externalKey(b2.id)).toBe(`${b2.id}:${clientB1.client.clientId}`);
+  expect(await app.db.$count(bindTickets)).toBe(0);
+});
+
+it('checks unknown tools without claiming signed clients or recording transports', async () => {
+  const c1 = await access();
+  const c2 = await access();
+  const unclaimed = await createSigned(rootA);
+  const claimed = await createSigned(rootB);
+  const spare = await createSigned(rootA);
+  expect(
+    (await call(c1.accessToken, 'scope_status', { session_token: claimed.sessionToken })).isError,
+  ).toBe(false);
+  expect(externalKey(claimed.id)).toBe(`${claimed.id}:${c1.clientId}`);
+
+  const calls = mock.counts.toolCalls;
+  for (const [session, transportId] of [
+    [unclaimed, 'transport-1'],
+    [claimed, 'transport-2'],
+  ] as const) {
+    const before = audit().length;
+    const response = await rpc(
+      c1.accessToken,
+      'unknown_tool',
+      { id: childA, session_token: session.sessionToken },
+      { transportId },
+    );
+    expect(response).toEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      error: { code: -32602, message: 'Unknown tool' },
+    });
+    expect(audit().slice(before)).toMatchObject([
+      { decision: 'DENY', reasonCode: 'UNKNOWN_TOOL', tool: 'unknown', sessionId: session.id },
+    ]);
+  }
+  expect(mock.counts.toolCalls).toBe(calls);
+  expect(await app.db.$count(bindTickets)).toBe(0);
+  expect(externalKey(unclaimed.id)).toBe(unclaimed.id);
+  expect(externalKey(claimed.id)).toBe(`${claimed.id}:${c1.clientId}`);
+  const listed = await app.fetch('/api/sessions', human(admin, { method: 'GET' }));
+  expect(await listed.json()).toMatchObject({
+    sessions: expect.arrayContaining([
+      expect.objectContaining({ id: unclaimed.id, clientBound: false }),
+      expect.objectContaining({ id: claimed.id, clientBound: true }),
+    ]),
+  });
+
+  // Neither transport was recorded, so the same OAuth client can use another session on it.
+  for (const transportId of ['transport-1', 'transport-2']) {
+    const result = await call(
+      c1.accessToken,
+      'scope_status',
+      { session_token: spare.sessionToken },
+      { transportId },
+    );
+    expect(result.isError).toBe(false);
+  }
+  // The unclaimed session stayed unclaimed, so a second OAuth client can still claim it.
+  expect(
+    (await call(c2.accessToken, 'scope_status', { session_token: unclaimed.sessionToken })).isError,
+  ).toBe(false);
+  expect(externalKey(unclaimed.id)).toBe(`${unclaimed.id}:${c2.clientId}`);
+});
+
+it('keeps fallback and hopping denials ahead of unknown-tool checks', async () => {
+  const c1 = await access();
+  const c2 = await access();
+  await createProfile('exam-prep', rootA);
+  const { accessToken: examToken } = await access(exam);
+  const { accessToken: missingToken } = await access(missing);
+  const first = await createSigned(rootA);
+  const second = await createSigned(rootB);
+  const occupied = { transportId: 'occupied-transport' };
+  expect(
+    (await call(c1.accessToken, 'scope_status', { session_token: first.sessionToken }, occupied))
+      .isError,
+  ).toBe(false);
+  const unknown = (token: string, args: object, options?: CallOptions) =>
+    call(token, 'unknown_tool', args, options);
+
+  await deny(
+    'SESSION_HOPPING_DETECTED',
+    () => unknown(c1.accessToken, { session_token: second.sessionToken }, occupied),
+    second.id,
+  );
+  await deny(
+    'SESSION_HOPPING_DETECTED',
+    () => unknown(c2.accessToken, { session_token: first.sessionToken }),
+    first.id,
+  );
+  for (const session_token of [first.sessionToken, null]) {
+    await deny('SESSION_HOPPING_DETECTED', () =>
+      unknown(examToken, { session_token }, { path: exam }),
+    );
+  }
+  for (const meta of [{ 'openai/session': 'chatgpt' }, { 'com.anthropic/session': 'claude' }]) {
+    await deny('SESSION_HOPPING_DETECTED', () =>
+      unknown(c1.accessToken, { session_token: first.sessionToken }, { meta }),
+    );
+  }
+  await deny('INVALID_SESSION_TOKEN', () =>
+    unknown(c1.accessToken, { session_token: `${first.sessionToken.slice(0, -1)}x` }),
+  );
+  await deny('PROFILE_NOT_FOUND', () => unknown(missingToken, {}, { path: missing }));
+  expect(externalKey(first.id)).toBe(`${first.id}:${c1.clientId}`);
+  expect(externalKey(second.id)).toBe(second.id);
 });

@@ -16,6 +16,14 @@ import { createExpansionRequest } from './approvals.js';
 import { issueBindTicket } from './bind.js';
 import { adapterStatuses } from './control-plane.js';
 import { authenticateBearer, profileMetadataUrl, profileResource } from './oauth.js';
+import {
+  classifyRpcMethod,
+  hashPrefix,
+  httpMethodClass,
+  type McpEndpoint,
+  metaSummary,
+  type ProtocolEvent,
+} from './protocol-debug.js';
 import { sha256Hex } from './security.js';
 
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -74,7 +82,21 @@ function rpcError(code: number, message: string, id: string | number | null = nu
 
 export function registerMcp(app: Hono, ctx: GatewayContext) {
   const sessions = new SessionResolver(ctx.db);
-  const transportSessions = new Map<string, string>();
+  // userId -> (clientId NUL sha256(Mcp-Session-Id)) -> signed session ID, in insertion order.
+  // Each user's records are capped independently so one user cannot evict another's.
+  const transportSessions = new Map<string, Map<string, string>>();
+  const recordTransport = (userId: string, key: string, sessionId: string) => {
+    let entries = transportSessions.get(userId);
+    if (!entries) {
+      entries = new Map();
+      transportSessions.set(userId, entries);
+    }
+    entries.set(key, sessionId);
+    if (entries.size > ctx.transportSessionLimitPerUser) {
+      const oldest = entries.keys().next().value;
+      if (oldest !== undefined) entries.delete(oldest);
+    }
+  };
   const manageUrl = `${ctx.publicBaseUrl}/ui/sessions`;
   const resolutionMessages = {
     AMBIGUOUS_SESSION_META:
@@ -91,6 +113,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
     params: unknown,
     { present, token: sessionToken }: ReturnType<typeof splitSessionTokenArg>,
     transportId: string | undefined,
+    knownTool: boolean,
   ) {
     const hopping = (sessionId: string | null) =>
       ({ error: 'SESSION_HOPPING_DETECTED', sessionId }) as const;
@@ -118,32 +141,85 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
       return { error: 'INVALID_SESSION_TOKEN', sessionId: null } as const;
     }
 
-    const transportKey = transportId ? `${userId}\0${clientId}\0${sha256Hex(transportId)}` : null;
-    const previous = transportKey ? transportSessions.get(transportKey) : undefined;
+    const transportKey = transportId ? `${clientId}\0${sha256Hex(transportId)}` : null;
+    const previous = transportKey ? transportSessions.get(userId)?.get(transportKey) : undefined;
     if (previous !== undefined && previous !== sessionId) return hopping(sessionId);
+    // Unknown tools are still checked for hopping above, but must not claim a client or
+    // record a transport, so a mistyped tool name cannot change later binding decisions.
+    const mutate = knownTool && session.status === 'active';
     if (session.externalKey !== signedClientKey(sessionId, clientId)) {
       if (session.externalKey !== sessionId) return hopping(sessionId);
-      if (
-        session.status === 'active' &&
-        !sessions.claimSignedClient(userId, sessionId, clientId, ctx.now())
-      ) {
+      if (mutate && !sessions.claimSignedClient(userId, sessionId, clientId, ctx.now())) {
         return hopping(sessionId);
       }
     }
-    if (session.status === 'active' && transportKey && previous === undefined) {
-      transportSessions.set(transportKey, sessionId);
-      if (transportSessions.size > 10_000) {
-        const oldest = transportSessions.keys().next().value;
-        if (oldest !== undefined) transportSessions.delete(oldest);
-      }
+    if (mutate && transportKey && previous === undefined) {
+      recordTransport(userId, transportKey, sessionId);
     }
     return { session, binding: null };
   }
 
+  type Diagnostics = {
+    outcome: string;
+    http?: 'invalid_token' | 'method_not_allowed';
+    method?: unknown;
+    params?: unknown;
+    toolName?: string;
+    protocolVersion?: string;
+    sessionTokenPresent?: boolean;
+    issuedTransportId?: string;
+  };
+
   async function handleMcp(c: Context, profileSlug: string | null) {
+    const diagnostics: Diagnostics = { outcome: 'UNHANDLED' };
+    const response = await dispatchMcp(c, profileSlug, diagnostics);
+    if (ctx.protocolLog) ctx.protocolLog(mcpEvent(c, profileSlug, response.status, diagnostics));
+    return response;
+  }
+
+  function mcpEvent(
+    c: Context,
+    profileSlug: string | null,
+    status: number,
+    diagnostics: Diagnostics,
+  ): ProtocolEvent {
+    const endpoint: McpEndpoint = profileSlug === null ? '/mcp' : '/mcp/p/:slug';
+    const transportId = c.req.header('Mcp-Session-Id');
+    const mcpSessionIdHash = transportId === undefined ? null : hashPrefix(transportId);
+    if (diagnostics.http) {
+      return {
+        event: 'mcp.http',
+        endpoint,
+        httpMethod: httpMethodClass(c.req.method),
+        status: diagnostics.http === 'invalid_token' ? 401 : 405,
+        error: diagnostics.http,
+        authorizationPresent: c.req.header('Authorization') !== undefined,
+        mcpSessionIdHash,
+      };
+    }
+    const { toolName, protocolVersion, sessionTokenPresent, issuedTransportId } = diagnostics;
+    return {
+      event: 'mcp.rpc',
+      endpoint,
+      status,
+      rpcMethod: classifyRpcMethod(diagnostics.method),
+      outcome: diagnostics.outcome,
+      ...(toolName === undefined ? {} : { toolName }),
+      ...(protocolVersion === undefined ? {} : { protocolVersion }),
+      ...(sessionTokenPresent === undefined ? {} : { sessionTokenPresent }),
+      ...metaSummary(diagnostics.params),
+      mcpSessionIdHash,
+      ...(issuedTransportId === undefined
+        ? {}
+        : { issuedMcpSessionIdHash: hashPrefix(issuedTransportId) }),
+    };
+  }
+
+  async function dispatchMcp(c: Context, profileSlug: string | null, diagnostics: Diagnostics) {
     const resource = profileSlug === null ? ctx.mcpResource : profileResource(ctx, profileSlug);
     const token = authenticateBearer(c, ctx, resource);
     if (!token) {
+      diagnostics.http = 'invalid_token';
       const metadata =
         profileSlug === null
           ? `${ctx.publicBaseUrl}/.well-known/oauth-protected-resource/mcp`
@@ -155,6 +231,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
 
     c.header('Cache-Control', 'no-store');
     if (c.req.method !== 'POST') {
+      diagnostics.http = 'method_not_allowed';
       c.header('Allow', 'POST');
       return c.json({ error: 'method_not_allowed' }, 405);
     }
@@ -163,8 +240,10 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
     try {
       body = await c.req.json();
     } catch {
+      diagnostics.outcome = 'PARSE_ERROR';
       return c.json(rpcError(-32700, 'Parse error'), 400);
     }
+    diagnostics.outcome = 'INVALID_REQUEST';
     if (Array.isArray(body)) return c.json(rpcError(-32600, 'Invalid request'), 400);
     const request = asObject(body);
     if (request?.jsonrpc !== '2.0' || typeof request.method !== 'string') {
@@ -173,11 +252,17 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
 
     // Transport session IDs are advisory. Every request authenticates independently.
     const { id, method } = request;
-    if (!Object.hasOwn(request, 'id')) return c.body(null, 202);
+    diagnostics.method = method;
+    diagnostics.params = request.params;
+    if (!Object.hasOwn(request, 'id')) {
+      diagnostics.outcome = 'NOTIFICATION_ACCEPTED';
+      return c.body(null, 202);
+    }
     if (id !== null && typeof id !== 'number' && typeof id !== 'string') {
       return c.json(rpcError(-32600, 'Invalid request'));
     }
     const params = asObject(request.params);
+    diagnostics.outcome = 'OK';
     const respond = (result: Record<string, unknown>) => c.json({ jsonrpc: '2.0', id, result });
 
     switch (method) {
@@ -193,7 +278,10 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           typeof requested === 'string' && SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
             ? requested
             : SUPPORTED_PROTOCOL_VERSIONS[0];
-        c.header('Mcp-Session-Id', randomUUID());
+        const transportId = randomUUID();
+        diagnostics.protocolVersion = protocolVersion;
+        diagnostics.issuedTransportId = transportId;
+        c.header('Mcp-Session-Id', transportId);
         return respond({ protocolVersion, capabilities: CAPABILITIES, serverInfo: SERVER_INFO });
       }
       case 'ping':
@@ -240,10 +328,17 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           name === SCOPE_STATUS_TOOL.name ||
           name === SCOPE_SETUP_TOOL.name ||
           name === SCOPE_REQUEST_EXPANSION_TOOL.name;
+        const knownTool = gatewayTool || spec !== undefined;
+        diagnostics.toolName = gatewayTool ? name : (spec?.name ?? 'unknown');
         const started = performance.now();
         const ts = ctx.now();
-        const audit = (decision: 'ALLOW' | 'DENY', reasonCode: string, sessionId: string | null) =>
-          writeAuditLog(ctx.db, {
+        const audit = (
+          decision: 'ALLOW' | 'DENY',
+          reasonCode: string,
+          sessionId: string | null,
+        ) => {
+          diagnostics.outcome = reasonCode;
+          return writeAuditLog(ctx.db, {
             ts,
             userId: token.userId,
             sessionId,
@@ -254,17 +349,20 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
             reasonCode,
             latencyMs: Math.round(performance.now() - started),
           });
+        };
         const tokenArg = splitSessionTokenArg(params?.arguments);
         const { args } = tokenArg;
+        diagnostics.sessionTokenPresent = tokenArg.present;
         const resolved = resolveCall(
           token,
           profileSlug,
           request.params,
           tokenArg,
           c.req.header('Mcp-Session-Id'),
+          knownTool,
         );
         const fallbackRequested = profileSlug !== null || tokenArg.present;
-        if (!gatewayTool && !spec && (!fallbackRequested || !resolved.error)) {
+        if (!knownTool && (!fallbackRequested || !resolved.error)) {
           audit(
             'DENY',
             'UNKNOWN_TOOL',
@@ -389,6 +487,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
             });
           }
           const { requestId, approvalUrl } = request;
+          diagnostics.outcome = 'PENDING_USER_APPROVAL';
           return respond({
             content: [
               {
@@ -405,20 +504,20 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           const rules =
             session?.rules.filter((rule) => rule.adapterId === adapter.manifest.id) ?? [];
           if (session?.status !== 'active' || !rules.length) return notConfigured();
-          return respond(
-            await runAdapterTool({
-              db: ctx.db,
-              now: ctx.now,
-              adapter,
-              toolName: spec.name,
-              args: isPlainObject(args) ? args : {},
-              userId: token.userId,
-              sessionId: session.id,
-              rules,
-              transport: ctx.upstream.transport,
-              sessionCaps: ctx.sessionCaps.forSession(session.id),
-            }),
-          );
+          const result = await runAdapterTool({
+            db: ctx.db,
+            now: ctx.now,
+            adapter,
+            toolName: spec.name,
+            args: isPlainObject(args) ? args : {},
+            userId: token.userId,
+            sessionId: session.id,
+            rules,
+            transport: ctx.upstream.transport,
+            sessionCaps: ctx.sessionCaps.forSession(session.id),
+          });
+          diagnostics.outcome = result.isError ? 'ADAPTER_ERROR' : 'ADAPTER_OK';
+          return respond(result);
         }
         audit('ALLOW', 'OK', session?.id ?? null);
         const status = {
@@ -449,6 +548,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         });
       }
       default:
+        diagnostics.outcome = 'METHOD_NOT_FOUND';
         return c.json(rpcError(-32601, 'Method not found', id));
     }
   }

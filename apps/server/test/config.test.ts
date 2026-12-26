@@ -72,3 +72,31 @@ describe('approvalTtlMs', () => {
     },
   );
 });
+
+describe('debugProtocol', () => {
+  it('is off by default', () => {
+    expect(loadConfig({}).debugProtocol).toBe(false);
+  });
+
+  it.each([
+    ['1', true],
+    ['true', true],
+    ['TRUE', true],
+    ['True', true],
+    ['0', false],
+    ['false', false],
+    ['FALSE', false],
+    ['False', false],
+  ])('parses SCOPEMCP_DEBUG_PROTOCOL=%s', (SCOPEMCP_DEBUG_PROTOCOL, expected) => {
+    expect(loadConfig({ SCOPEMCP_DEBUG_PROTOCOL }).debugProtocol).toBe(expected);
+  });
+
+  it.each(['', ' ', ' true', 'true ', 'yes', 'no', 'on', 'off', '2', '01', 'enabled'])(
+    'rejects SCOPEMCP_DEBUG_PROTOCOL=%j',
+    (SCOPEMCP_DEBUG_PROTOCOL) => {
+      expect(() => loadConfig({ SCOPEMCP_DEBUG_PROTOCOL })).toThrow(
+        'SCOPEMCP_DEBUG_PROTOCOL must be one of 1, 0, true or false',
+      );
+    },
+  );
+});
