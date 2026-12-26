@@ -199,9 +199,11 @@ export async function runAdapterTool({
   rules: ScopeRule[];
   /**
    * Every active rule of the session, across adapters, used only for cross-service masking.
-   * When omitted, the rules are read from the database for this user and session.
+   * A function is called when the payload is delivered, so grants revoked while the upstream
+   * request was in flight no longer unmask references. When omitted, the rules are read from
+   * the database for this user and session at delivery.
    */
-  sessionRules?: readonly ScopeRule[];
+  sessionRules?: readonly ScopeRule[] | (() => readonly ScopeRule[]);
   transport: UpstreamToolTransport;
   sessionCaps: SessionCapabilityBag;
   /**
@@ -260,7 +262,9 @@ export async function runAdapterTool({
             reasonCode = 'SERIALIZATION_ERROR';
           } else {
             const grants = collectCrossServiceGrants(
-              sessionRules ?? new SessionResolver(db).lookupById(userId, sessionId)?.rules ?? [],
+              (typeof sessionRules === 'function' ? sessionRules() : sessionRules) ??
+                new SessionResolver(db).lookupById(userId, sessionId)?.rules ??
+                [],
               sessionId,
             );
             const services = foreignServices(adapterId);

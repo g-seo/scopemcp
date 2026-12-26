@@ -436,6 +436,7 @@ export class UpstreamConnector {
             mcpEndpoint,
             revocationEndpoint: pending.revocationEndpoint ?? null,
             ...(fingerprint !== undefined && { accountKeyHash: fingerprint }),
+            connectionId: randomBytes(16).toString('hex'),
           },
           this.now(),
         );
@@ -556,11 +557,11 @@ export class UpstreamConnector {
        * Runs inside the transaction that deletes the credential and pending states, even when
        * the credential is missing or cannot be decrypted. Throwing rolls the disconnect back.
        * Returning false skips remote revocation after the local disconnect commits, for example
-       * for a credential that is not active.
+       * for a credential that is not active or has no verified account fingerprint.
        */
       onDisconnect?: (
         tx: ConnectorTransaction,
-        credential: { status: string } | null,
+        credential: { status: string; verifiedAccount: boolean } | null,
       ) => boolean | undefined;
     } = {},
   ): Promise<{ upstreamRevoked: boolean }> {
@@ -573,7 +574,15 @@ export class UpstreamConnector {
       }
       this.vault.deleteCredentials(userId, adapterId);
       tx.delete(states).where(owner(userId, adapterId)).run();
-      const revoke = onDisconnect?.(tx, loaded ? { status: loaded.status } : null);
+      const revoke = onDisconnect?.(
+        tx,
+        loaded
+          ? {
+              status: loaded.status,
+              verifiedAccount: loaded.credentials.accountKeyHash !== undefined,
+            }
+          : null,
+      );
       return revoke === false ? null : (loaded?.credentials ?? null);
     });
     if (!snapshot?.revocationEndpoint) return { upstreamRevoked: false };

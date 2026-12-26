@@ -43,6 +43,12 @@ export interface UpstreamCredentials {
   client: UpstreamClient;
   /** Opaque sha256(sub) hex fingerprint of the verified upstream account. Never the raw sub. */
   accountKeyHash?: string;
+  /**
+   * Random ID of the OAuth connection that issued this credential. A new one is set on every
+   * completed authorization and kept across refreshes, so an account pin detects intervening
+   * reconnects even when the account fingerprint matches again (D7).
+   */
+  connectionId?: string;
 }
 
 export function vaultKeyFilePath(databasePath: string): string {
@@ -187,6 +193,8 @@ function isCredentials(value: unknown): value is UpstreamCredentials {
     (c.accountKeyHash === undefined ||
       (typeof c.accountKeyHash === 'string' && /^[a-f0-9]{64}$/.test(c.accountKeyHash))) &&
     (c.revocationEndpoint === undefined || isNullableString(c.revocationEndpoint)) &&
+    (c.connectionId === undefined ||
+      (typeof c.connectionId === 'string' && c.connectionId !== '')) &&
     Boolean(
       c.client &&
         typeof c.client.clientId === 'string' &&

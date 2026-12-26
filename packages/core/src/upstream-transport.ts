@@ -195,7 +195,8 @@ async function rpcResult(response: Response, id: number): Promise<unknown> {
 
 export class UpstreamTransport implements UpstreamToolTransport {
   readonly #inflight = new Map<string, Promise<LoadedCredentials>>();
-  readonly #pins = new WeakSet<UpstreamAccountPin>();
+  /** Issued pins and the OAuth connection each one was created from. */
+  readonly #pins = new WeakMap<UpstreamAccountPin, string | undefined>();
   private readonly vault: TokenVault;
   private readonly fetch: typeof globalThis.fetch;
   private readonly now: () => number;
@@ -237,7 +238,7 @@ export class UpstreamTransport implements UpstreamToolTransport {
    * so a missing fingerprint can never establish account continuity.
    */
   pinAccount(userId: string, adapterId: string): UpstreamAccountPin {
-    const { accountKeyHash } = this.loadActive(userId, adapterId).credentials;
+    const { accountKeyHash, connectionId } = this.loadActive(userId, adapterId).credentials;
     if (accountKeyHash === undefined) throw new UpstreamAccessError('REAUTH_REQUIRED');
     const pin: UpstreamAccountPin = Object.freeze({
       userId,
@@ -247,13 +248,19 @@ export class UpstreamTransport implements UpstreamToolTransport {
         this.matchPin(pin, this.loadActive(userId, adapterId));
       },
     });
-    this.#pins.add(pin);
+    this.#pins.set(pin, connectionId);
     return pin;
   }
 
-  /** Fails closed unless the loaded credential belongs to the pinned account. */
+  /**
+   * Fails closed unless the loaded credential belongs to the pinned account and the same OAuth
+   * connection. A reconnect in between, even back to the same account, invalidated the grants
+   * the execution started with.
+   */
   private matchPin(pin: UpstreamAccountPin | undefined, stored: LoadedCredentials): void {
-    if (pin !== undefined && stored.credentials.accountKeyHash !== pin.accountKeyHash) {
+    if (pin === undefined) return;
+    const { accountKeyHash, connectionId } = stored.credentials;
+    if (accountKeyHash !== pin.accountKeyHash || connectionId !== this.#pins.get(pin)) {
       throw new UpstreamAccessError('ACCOUNT_CHANGED');
     }
   }
