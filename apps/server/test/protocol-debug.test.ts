@@ -290,11 +290,45 @@ describe('production configuration path', () => {
     return httpFetcher(server.url);
   }
 
+  const PRODUCTION_CANARIES = [
+    'zq-canary-prod-bearer',
+    'zq-canary-prod-transport',
+    'zq-canary-prod-grant',
+    'zq-canary-prod-client-secret',
+    'zq-canary-prod-client-id',
+  ];
+
+  /** Sends requests carrying caller-controlled canaries to /mcp and /token. */
+  async function canaryRequests(fetch: ReturnType<typeof httpFetcher>) {
+    const rejected = await fetch('/mcp', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer zq-canary-prod-bearer',
+        'Mcp-Session-Id': 'zq-canary-prod-transport',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(rejected.status).toBe(401);
+    const token = await fetch(
+      '/token',
+      form(
+        new URLSearchParams({
+          grant_type: 'zq-canary-prod-grant',
+          client_id: 'zq-canary-prod-client-id',
+          client_secret: 'zq-canary-prod-client-secret',
+        }),
+      ),
+    );
+    expect(token.status).toBe(401);
+  }
+
   it('logs nothing by default', async () => {
     const fetch = await start({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     expect((await fetch('/.well-known/oauth-authorization-server')).status).toBe(200);
     expect((await fetch('/.well-known/oauth-protected-resource/mcp')).status).toBe(200);
+    await canaryRequests(fetch);
     expect(log).not.toHaveBeenCalled();
   });
 
@@ -327,6 +361,33 @@ describe('production configuration path', () => {
           resolvedResource: '/mcp',
         },
       ]);
+
+      log.mockClear();
+      await canaryRequests(fetch);
+      const captured = JSON.stringify(log.mock.calls);
+      expect(log.mock.calls.map(([line]) => JSON.parse(line as string) as unknown)).toEqual([
+        {
+          type: 'scopemcp.protocol_debug',
+          event: 'mcp.http',
+          endpoint: '/mcp',
+          httpMethod: 'POST',
+          status: 401,
+          error: 'invalid_token',
+          authorizationPresent: true,
+          mcpSessionIdHash: hash('zq-canary-prod-transport'),
+        },
+        {
+          type: 'scopemcp.protocol_debug',
+          event: 'oauth.token',
+          status: 401,
+          error: 'invalid_client',
+          grantType: 'unknown',
+          authMethod: 'client_secret_post',
+          resourceParamPresent: false,
+          resolvedResource: null,
+        },
+      ]);
+      for (const canary of PRODUCTION_CANARIES) expect(captured).not.toContain(canary);
     },
   );
 });
