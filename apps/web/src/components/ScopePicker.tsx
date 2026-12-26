@@ -137,7 +137,14 @@ export function ScopePicker({
   const [busy, setBusy] = useState(false);
   const [chosen, setChosen] = useState('');
   const adapterId = available.some(({ id }) => id === chosen) ? chosen : (available[0]?.id ?? '');
-  const [trees, setTrees] = useState<ScopeTree[]>([]);
+  // Each browse level remembers the service that produced it, so its IDs never reach another one.
+  const [trees, setTrees] = useState<{ adapterId: string; tree: ScopeTree }[]>([]);
+  const [treeAdapter, setTreeAdapter] = useState(adapterId);
+  if (treeAdapter !== adapterId) {
+    // The effective service changed, also when a status reload made the chosen one unavailable.
+    setTreeAdapter(adapterId);
+    setTrees([]);
+  }
   const [selected, setSelected] = useState(
     () =>
       new Map(
@@ -147,7 +154,8 @@ export function ScopePicker({
         ]),
       ),
   );
-  const tree = trees.at(-1);
+  const level = trees.at(-1);
+  const tree = level?.adapterId === adapterId ? level.tree : undefined;
   const copy = COPY[adapterId] ?? NOTION_COPY;
   const locked = busy || Boolean(disabled);
   const isAvailable = (id: string) => available.some((adapter) => adapter.id === id);
@@ -164,7 +172,13 @@ export function ScopePicker({
     setBusy(true);
     try {
       const next = await browse(browsed, url);
-      if (next) setTrees((current) => (drillDown ? [...current, next] : [next]));
+      if (!next) return;
+      const entry = { adapterId: browsed, tree: next };
+      setTrees((current) => {
+        if (!drillDown) return [entry];
+        // A drill-down only extends a tree of the same service.
+        return current.at(-1)?.adapterId === browsed ? [...current, entry] : current;
+      });
     } finally {
       setBusy(false);
     }

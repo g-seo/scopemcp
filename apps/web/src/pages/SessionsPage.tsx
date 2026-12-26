@@ -56,6 +56,15 @@ function ruleInput({ adapterId, selector, displayLabel }: Rule): ScopeRuleInput 
   return { adapterId, selector, displayLabel };
 }
 
+/**
+ * Identifies an editor by its session and stored rules. When a reload brings different stored
+ * rules, for example after a rule was revoked in another tab, the editor starts over from them
+ * instead of saving a stale selection that would restore the revoked access.
+ */
+function editorKey(session: Session) {
+  return JSON.stringify([session.id, session.rules.map((rule) => [rule.id, ruleInput(rule)])]);
+}
+
 class SaveError extends Error {
   constructor(readonly code: string | undefined) {
     super('save failed');
@@ -385,7 +394,7 @@ export function SessionsPage() {
               <>
                 {!active && <p>범위를 저장하면 세션이 다시 활성화됩니다.</p>}
                 <ScopePicker
-                  key={session.id}
+                  key={editorKey(session)}
                   adapters={adapters}
                   browse={browse}
                   initialRules={session.rules.map(ruleInput)}

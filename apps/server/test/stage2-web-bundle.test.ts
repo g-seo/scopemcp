@@ -854,6 +854,103 @@ describe('SessionsPage', () => {
     },
   );
 
+  /** A signed session whose client reset reloads the sessions and the service status. */
+  function serveReset(onReset: () => void) {
+    sessions.push({
+      id: 'signed-reset',
+      label: 'Reset trigger',
+      bindingKind: 'signed_token',
+      status: 'active',
+      clientBound: true,
+      rules: [stored('r8', rule('notion', NOTION_ROOT, 'page', false, 'Notion root'))],
+    });
+    serve({
+      'POST /api/sessions/signed-reset/reset-client': () => {
+        onReset();
+        return { body: { ok: true } };
+      },
+    });
+    return () => click(button(section('Reset trigger'), '클라이언트 연결 초기화'));
+  }
+
+  it('drops a browse tree once its service is no longer the chosen one after a reload', async () => {
+    serve({
+      'POST /api/sessions/browse': (call) => {
+        const { adapterId, url } = call.body as { adapterId: string; url: string };
+        if (adapterId === 'notion' && url === NOTION_ROOT) {
+          return {
+            body: {
+              root: node(NOTION_ROOT, 'page', 'Notion root'),
+              children: [node(NOTION_CHILD, 'page', 'Notion child', true)],
+            },
+          };
+        }
+        return { status: 404, body: { error: 'not_found' } };
+      },
+    });
+    let notionStatus = 'reauth_required';
+    const reset = serveReset(() => {
+      adapters = [notion(notionStatus), gdrive()];
+    });
+    await mount('/ui/sessions');
+    const profile = section('프로파일 URL 만들기');
+    await browseFor(profile, NOTION_ROOT);
+    expect(button(fieldset(profile, '읽을 문서 선택'), '하위 페이지 보기')).toBeTruthy();
+
+    // Notion needs reauthorization, so the picker falls back to Google Drive.
+    await reset();
+    expect(serviceSelect(profile).value).toBe('gdrive');
+    expect(findAll(profile, 'fieldset')).toEqual([]);
+    for (const drillDown of findAll(profile, 'li button')) await click(drillDown);
+    expect(browseCalls()).toEqual([{ adapterId: 'notion', url: NOTION_ROOT }]);
+
+    // When Notion comes back, the dropped Notion tree does not reappear.
+    notionStatus = 'active';
+    await reset();
+    expect(serviceSelect(profile).value).toBe('notion');
+    expect(findAll(profile, 'fieldset')).toEqual([]);
+    expect(browseCalls()).toEqual([{ adapterId: 'notion', url: NOTION_ROOT }]);
+  });
+
+  it('reloads an open editor when its stored rules change elsewhere', async () => {
+    sessions = [
+      {
+        id: 'profile-2',
+        label: 'Profile two',
+        bindingKind: 'profile_url',
+        status: 'active',
+        profileUrl: `${PUBLIC_BASE_URL}/mcp/p/profile-two`,
+        rules: [
+          stored('r10', rule('notion', NOTION_ROOT, 'page', false, 'Notion root')),
+          stored('r11', rule('gdrive', DRIVE_FOLDER, 'folder', true, 'Projects')),
+        ],
+      },
+    ];
+    const reset = serveReset(() => {
+      // Another tab revokes the Drive rule.
+      sessions = sessions.map((session) =>
+        session.id === 'profile-2'
+          ? { ...session, rules: session.rules.filter(({ id }) => id !== 'r11') }
+          : session,
+      );
+    });
+    serve({ 'POST /api/sessions/profile-2/rules': { body: { ok: true, ruleCount: 1 } } });
+    await mount('/ui/sessions');
+    const card = () => section('Profile two');
+    await click(button(card(), '범위 편집'));
+    expect(selectedItems(card())).toHaveLength(2);
+
+    await reset();
+    const items = selectedItems(card());
+    expect(items.map(({ textContent }) => textContent).join('\n')).not.toContain('Projects');
+    const notionItem = find<HTMLLIElement>(selected(card()), 'li', 'Notion root');
+    await click(find(find(notionItem, 'label', '하위 페이지 포함'), 'input'));
+    await click(button(selected(card()), '범위 저장'));
+    expect(callsTo('POST', '/api/sessions/profile-2/rules').map((call) => call.body)).toEqual([
+      { rules: [rule('notion', NOTION_ROOT, 'page', true, 'Notion root')] },
+    ]);
+  });
+
   it('keeps individual rule revocation for removing the last grant', async () => {
     sessions = [
       {
