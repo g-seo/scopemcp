@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import {
   type AdapterRegistry,
+  collectCrossServiceGrants,
+  foreignServices,
   hasHostSessionMeta,
   isPlainObject,
   isProfileSlug,
+  maskCrossServiceText,
   OPAQUE_ERROR,
   runAdapterTool,
   SessionResolver,
@@ -677,7 +680,16 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           return respondTool(result);
         }
         audit('ALLOW', 'OK', session?.id ?? null);
-        const { statuses, rules: visibleRules } = readGrants(token.userId, session?.id ?? null);
+        const {
+          statuses,
+          session: grantSession,
+          rules: visibleRules,
+        } = readGrants(token.userId, session?.id ?? null);
+        const labelServices = foreignServices('scope_status');
+        const labelGrants = collectCrossServiceGrants(
+          grantSession?.status === 'active' ? visibleRules : [],
+          grantSession?.id ?? '',
+        );
         const status = {
           gateway: { status: 'ok', version: SERVER_INFO.version, mcpUrl: resource },
           auth: { authenticated: true, clientId: token.clientId, scope: token.scope },
@@ -693,7 +705,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
                     selectorType,
                     selector,
                     actions,
-                    displayLabel,
+                    displayLabel: maskCrossServiceText(displayLabel, labelServices, labelGrants),
                   }),
                 ),
               }

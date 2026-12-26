@@ -13,13 +13,17 @@ const SHORTCUT_MIME = 'application/vnd.google-apps.shortcut';
 const DRIVE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 /**
- * Whether a value is base64url-encoded JSON, such as a lone JWT header or claims segment. An ID
- * that merely starts with 'eyJ' is not.
+ * A base64url-encoded JSON object or array is a token format, including objects with whitespace
+ * before or after '{'. A non-JSON ID such as 'eyJanuary1' is unaffected.
  */
 function isEncodedJson(value: string): boolean {
-  if (!/^eyJ[A-Za-z0-9_-]+$/.test(value)) return false;
+  if (!/^[A-Za-z0-9_-]+={0,2}$/.test(value)) return false;
+  const text = Buffer.from(value, 'base64url')
+    .toString('utf8')
+    .replace(/^\uFEFF/, '');
+  if (!/^[\t\n\r ]*[{[]/.test(text)) return false;
   try {
-    const decoded: unknown = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+    const decoded: unknown = JSON.parse(text);
     return decoded !== null && typeof decoded === 'object';
   } catch {
     return false;

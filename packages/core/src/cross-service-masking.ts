@@ -146,16 +146,23 @@ function serviceOf(url: URL): Service | null {
   return null;
 }
 
+const ID_PARAMETER = /(?:^|[?#&;])\s*id\s*(?=[=&#;]|$)/gi;
+
+function idParameterCount(url: URL): number {
+  return [...safeDecode(`${url.search}${url.hash}`).matchAll(ID_PARAMETER)].length;
+}
+
+/** A path ID combined with any query or fragment ID parameter is ambiguous. */
 function driveId(url: URL): string | null {
   const path = url.pathname;
   const match =
     /^\/(?:file|document|spreadsheets|presentation|forms|drawings)(?:\/u\/\d+)?\/d\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(
       path,
     ) ?? /^\/drive(?:\/u\/\d+)?\/folders\/([A-Za-z0-9_-]+)\/?$/.exec(path);
-  if (match) return match[1] ?? null;
+  if (match) return idParameterCount(url) === 0 ? (match[1] ?? null) : null;
   if (/^\/(?:open|uc|download)\/?$/.test(path)) {
     const ids = url.searchParams.getAll('id');
-    return ids.length === 1 ? (ids[0] ?? null) : null;
+    return ids.length === 1 && idParameterCount(url) === 1 ? (ids[0] ?? null) : null;
   }
   return null;
 }
