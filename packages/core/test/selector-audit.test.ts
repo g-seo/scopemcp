@@ -1,0 +1,611 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { AdapterToolOutcome, ScopeAdapter, ScopeRule } from '@scopemcp/adapter-sdk';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { notionAdapter } from '../../adapter-notion/src/index.js';
+import {
+  ACCESS_DENIED_OR_NOT_FOUND,
+  loadVaultKeyring,
+  MASKED,
+  openDatabase,
+  runAdapterTool,
+  SessionTokenSigner,
+  schema,
+  validateSelector,
+  writeAuditLog,
+} from '../src/index.js';
+
+const hashOf = (adapterId: string, value: string) =>
+  `${adapterId}:sha256:${createHash('sha256').update(value).digest('hex').slice(0, 16)}`;
+
+const DRIVE_SELECTOR = {
+  type: 'object',
+  properties: {
+    resourceId: {
+      type: 'string',
+      pattern: '^[A-Za-z0-9_-]+$',
+      minLength: 10,
+      maxLength: 128,
+    },
+    resourceType: { enum: ['folder', 'file', 'shared_drive'] },
+    includeDescendants: { type: 'boolean' },
+  },
+  required: ['resourceId', 'resourceType', 'includeDescendants'],
+  additionalProperties: false,
+};
+
+describe('validateSelector string constraints', () => {
+  const select = (resourceId: unknown) =>
+    validateSelector(DRIVE_SELECTOR, {
+      resourceId,
+      resourceType: 'folder',
+      includeDescendants: true,
+    });
+
+  it('accepts mixed-case Drive IDs within the bounds', () => {
+    for (const id of [
+      '1AbCdEfGhIjKlMnOpQrStUvWxYz012345',
+      '0AbCdEfGhIjKlUk9PVA',
+      '1a_B-c2D3e',
+      'x'.repeat(128),
+    ]) {
+      expect(select(id), id).toBe(true);
+    }
+  });
+
+  it('rejects malformed IDs, out-of-bound lengths and incompatible types', () => {
+    for (const id of [
+      'root',
+      'x'.repeat(9),
+      'x'.repeat(129),
+      '1AbCdEfGh IjKl',
+      '1AbCdEfGh/IjKl',
+      '1AbCdEf%2FGhIjKl',
+      '1AbCdEfGhIjKl\n',
+      '../../etc/passwd',
+      '',
+      12345678901,
+      null,
+      ['1AbCdEfGhIjKl'],
+      { id: '1AbCdEfGhIjKl' },
+    ]) {
+      expect(select(id), JSON.stringify(id)).toBe(false);
+    }
+  });
+
+  it('counts Unicode code points and preserves case in patterns', () => {
+    const schema = (property: Record<string, unknown>) => ({
+      type: 'object',
+      properties: { value: property },
+    });
+    expect(validateSelector(schema({ maxLength: 2 }), { value: '😀😀' })).toBe(true);
+    expect(validateSelector(schema({ maxLength: 2 }), { value: '😀😀😀' })).toBe(false);
+    expect(validateSelector(schema({ minLength: 2 }), { value: '😀' })).toBe(false);
+    expect(validateSelector(schema({ pattern: '^[A-Z]+$' }), { value: 'ABC' })).toBe(true);
+    expect(validateSelector(schema({ pattern: '^[A-Z]+$' }), { value: 'abc' })).toBe(false);
+    expect(validateSelector(schema({ pattern: '^[A-Z]+$' }), { value: 1 })).toBe(false);
+    expect(validateSelector(schema({ minLength: 0, maxLength: 0 }), { value: '' })).toBe(true);
+  });
+
+  it('rejects invalid patterns and bounds even when the property is absent', () => {
+    const schema = (property: Record<string, unknown>) => ({
+      type: 'object',
+      properties: { value: property },
+    });
+    for (const property of [
+      { pattern: '[' },
+      { pattern: '(?<' },
+      { pattern: 42 },
+      { minLength: -1 },
+      { minLength: 1.5 },
+      { maxLength: '3' },
+      { minLength: 3, maxLength: 2 },
+      { type: 'boolean', pattern: '^x$' },
+      { type: 'boolean', minLength: 1 },
+      { maxLength: Number.POSITIVE_INFINITY },
+      { pattern: '^x$', unknownKeyword: true },
+    ]) {
+      expect(validateSelector(schema(property), {}), JSON.stringify(property)).toBe(false);
+      expect(validateSelector(schema(property), { value: 'x' }), JSON.stringify(property)).toBe(
+        false,
+      );
+    }
+  });
+
+  it('leaves Notion selectors unchanged', () => {
+    const schema = notionAdapter.manifest.selectorSchema;
+    const valid = {
+      resourceId: '1f2e3d4c-5b6a-4789-8abc-def012345678',
+      resourceType: 'page',
+      includeDescendants: true,
+    };
+    expect(validateSelector(schema, valid)).toBe(true);
+    expect(validateSelector(schema, { ...valid, resourceId: '1AbCdEfGhIjKlMnOp' })).toBe(false);
+    expect(validateSelector(schema, { ...valid, extra: 1 })).toBe(false);
+    expect(validateSelector(schema, { ...valid, resourceType: 'file' })).toBe(false);
+  });
+});
+
+describe('writeAuditLog target IDs', () => {
+  let db: ReturnType<typeof openDatabase>;
+  beforeEach(() => {
+    db = openDatabase(':memory:');
+  });
+  afterEach(() => db.$client.close());
+
+  type Decision = 'ALLOW' | 'DENY' | 'PENDING' | 'APPROVED' | 'REVOKED';
+  function write(
+    targetId: string | null | undefined,
+    decision: Decision,
+    targetIdVerified?: boolean,
+    adapterId = 'gdrive',
+  ) {
+    writeAuditLog(db, {
+      ts: 1,
+      userId: 'u1',
+      sessionId: null,
+      adapterId,
+      tool: 'gdrive_read',
+      action: 'read',
+      targetId,
+      decision,
+      reasonCode: 'OK',
+      latencyMs: 1,
+      ...(targetIdVerified !== undefined && { targetIdVerified }),
+    });
+    const rows = db.select().from(schema.auditLogs).all();
+    return rows.at(-1);
+  }
+  const decisions: Decision[] = ['ALLOW', 'DENY', 'PENDING', 'APPROVED', 'REVOKED'];
+
+  it('keeps null targets and UUIDs verbatim for every decision', () => {
+    const uuid = randomUUID();
+    for (const decision of decisions) {
+      expect(write(null, decision)?.targetId).toBeNull();
+      expect(write(undefined, decision, true)?.targetId).toBeNull();
+      expect(write(uuid, decision)?.targetId).toBe(uuid);
+      expect(write(uuid.toUpperCase(), decision, false, 'notion')?.targetId).toBe(
+        uuid.toUpperCase(),
+      );
+    }
+  });
+
+  it('stores verified mixed-case Drive IDs verbatim only for ALLOW and REVOKED', () => {
+    for (const id of ['1AbCdEfGhIjKlMnOpQrStUvWxYz012345', '0AbCdEfGhIjKlUk9PVA']) {
+      expect(write(id, 'ALLOW', true)?.targetId).toBe(id);
+      expect(write(id, 'REVOKED', true)?.targetId).toBe(id);
+      expect(write(id, 'ALLOW')?.targetId).toBe(hashOf('gdrive', id));
+      expect(write(id, 'ALLOW', false)?.targetId).toBe(hashOf('gdrive', id));
+      expect(write(id, 'REVOKED')?.targetId).toBe(hashOf('gdrive', id));
+      for (const decision of ['DENY', 'PENDING', 'APPROVED'] as const) {
+        expect(write(id, decision, true)?.targetId).toBe(hashOf('gdrive', id));
+      }
+    }
+  });
+
+  it('never stores titles, root or real tokens verbatim, even when verified', () => {
+    const keyring = loadVaultKeyring({ databasePath: ':memory:' });
+    const header = Buffer.from('{"alg":"RS256","typ":"JWT"}').toString('base64url');
+    const payload = Buffer.from('{"sub":"123"}').toString('base64url');
+    const secrets = [
+      'Payroll',
+      'root',
+      'ROOT',
+      new SessionTokenSigner(keyring).sign('u1', randomUUID()),
+      randomBytes(32).toString('base64url'),
+      randomBytes(32).toString('base64url'),
+      randomBytes(16).toString('base64url'),
+      randomBytes(48).toString('base64url'),
+      randomBytes(32).toString('hex'),
+      `smcp_at_${randomBytes(32).toString('base64url')}`,
+      `smcp_rt_${randomBytes(32).toString('base64url')}`,
+      `smcp_cs_${randomBytes(32).toString('base64url')}`,
+      `ya29.${randomBytes(48).toString('base64url')}`,
+      `ya29${randomBytes(16).toString('hex')}`,
+      `1//${randomBytes(40).toString('base64url')}`,
+      `${header}.${payload}.${randomBytes(64).toString('base64url')}`,
+      `${header}.${payload}.`,
+      'Q3 Payroll Summary',
+    ];
+    for (const secret of secrets) {
+      for (const decision of decisions) {
+        for (const verified of [true, false]) {
+          expect(write(secret, decision, verified)?.targetId, secret).toBe(
+            hashOf('gdrive', secret),
+          );
+        }
+      }
+    }
+    expect(write('Payroll', 'DENY', false, 'notion')?.targetId).toBe(hashOf('notion', 'Payroll'));
+    const serialized = JSON.stringify(db.select().from(schema.auditLogs).all());
+    for (const secret of secrets) expect(serialized).not.toContain(secret);
+    expect(serialized).not.toContain('Payroll');
+    expect(serialized).not.toContain('targetIdVerified');
+    for (const row of db.select().from(schema.auditLogs).all()) {
+      expect(
+        row.targetId === null ||
+          /^(?:[a-z]+:sha256:[0-9a-f]{16}|[A-Za-z0-9_-]+)$/.test(row.targetId),
+      ).toBe(true);
+    }
+  });
+});
+
+const NOTION_ALLOWED = '1f2e3d4c-5b6a-4789-8abc-def012345678';
+const NOTION_ALLOWED_COMPACT = NOTION_ALLOWED.replace(/-/g, '');
+const NOTION_DENIED = '9a8b7c6d5e4f40312a1b2c3d4e5f6a7b';
+const NOTION_CHILD = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+const DRIVE_ALLOWED = '1AllowedAbCdEfGhIjKlMnOpQrStU';
+const DRIVE_DENIED = '1DeniedAbCdEfGhIjKlMnOpQrStUv';
+const DRIVE_WRITE_ONLY = '1WriteOnlyAbCdEfGhIjKlMnOpQrS';
+const DRIVE_FOREIGN = '1ForeignAbCdEfGhIjKlMnOpQrStU';
+
+function syntheticAdapter(id: string, tool: string) {
+  const calls: { rules: ScopeRule[] }[] = [];
+  const adapter: ScopeAdapter & {
+    calls: typeof calls;
+    outcome: () => AdapterToolOutcome | Promise<AdapterToolOutcome>;
+  } = {
+    calls,
+    outcome: () => ({ decision: 'ALLOW', reasonCode: 'OK', sanitizedPayload: 'ok' }),
+    manifest: {
+      id,
+      displayName: id,
+      upstreamEndpoint: `https://${id}.example.com/mcp`,
+      authSpec: { kind: 'oauth21_dcr', scopes: [] },
+      selectorSchema: { type: 'object' },
+      exposedTools: [
+        {
+          name: tool,
+          description: tool,
+          action: 'read',
+          inputSchema: { type: 'object' },
+          requiredUpstreamTools: [],
+        },
+      ],
+      upstreamAllowlist: [],
+    },
+    browseScope: async () => {
+      throw new Error('unused');
+    },
+    async executeTool({ rules }) {
+      calls.push({ rules });
+      return adapter.outcome();
+    },
+  };
+  return adapter;
+}
+
+describe('runAdapterTool cross-service masking and audit', () => {
+  let db: ReturnType<typeof openDatabase>;
+  const sessionId = randomUUID();
+  const otherSessionId = randomUUID();
+  const notion = syntheticAdapter('notion', 'notion_fetch');
+  const gdrive = syntheticAdapter('gdrive', 'gdrive_read');
+  const wiki = syntheticAdapter('wiki', 'wiki_read');
+
+  const rule = (
+    adapterId: string,
+    resourceId: string,
+    overrides: Partial<ScopeRule> = {},
+  ): ScopeRule => ({
+    id: randomUUID(),
+    sessionId,
+    adapterId,
+    selectorType: 'hierarchy',
+    selector: { resourceId, resourceType: 'folder', includeDescendants: true },
+    actions: ['read'],
+    displayLabel: 'label',
+    ...overrides,
+  });
+  const sessionRules: ScopeRule[] = [
+    rule('notion', NOTION_ALLOWED),
+    rule('gdrive', DRIVE_ALLOWED),
+    rule('wiki', 'wiki-space'),
+    // Labels, write-only rules and other sessions never grant cross-service references.
+    rule('gdrive', '1LabelOnlyAbCdEfGhIjKlMnOpQr', { displayLabel: DRIVE_DENIED }),
+    rule('notion', NOTION_ALLOWED, { displayLabel: NOTION_DENIED }),
+    rule('gdrive', DRIVE_WRITE_ONLY, { actions: ['write'] }),
+    rule('gdrive', DRIVE_FOREIGN, { sessionId: otherSessionId }),
+    rule('gdrive', 'root'),
+  ];
+
+  beforeEach(() => {
+    db = openDatabase(':memory:');
+    db.insert(schema.users)
+      .values(
+        ['u1', 'u2'].map((id) => ({
+          id,
+          email: `${id}@example.com`,
+          passwordHash: 'test',
+          createdAt: 1,
+        })),
+      )
+      .run();
+    for (const adapter of [notion, gdrive, wiki]) {
+      adapter.calls.length = 0;
+      adapter.outcome = () => ({ decision: 'ALLOW', reasonCode: 'OK', sanitizedPayload: 'ok' });
+    }
+  });
+  afterEach(() => db.$client.close());
+
+  const transport = {
+    callTool: async () => {
+      throw new Error('unused');
+    },
+  };
+  const sessionCaps = { has: async () => false, grant: async () => {} };
+  async function run(
+    adapter: ReturnType<typeof syntheticAdapter>,
+    payload: unknown,
+    options: { sessionRules?: ScopeRule[] | null; userId?: string; targetId?: string } = {},
+  ) {
+    adapter.outcome = () => ({
+      decision: 'ALLOW',
+      reasonCode: 'OK',
+      sanitizedPayload: payload,
+      targetId: options.targetId,
+    });
+    const result = await runAdapterTool({
+      db,
+      now: () => 1,
+      adapter,
+      toolName: adapter.manifest.exposedTools[0]?.name ?? '',
+      args: {},
+      userId: options.userId ?? 'u1',
+      sessionId,
+      rules: sessionRules,
+      ...(options.sessionRules !== null && { sessionRules: options.sessionRules ?? sessionRules }),
+      transport,
+      sessionCaps,
+    });
+    return { result, text: result.content[0]?.text ?? '' };
+  }
+
+  it('passes only the adapter’s own same-session rules to the adapter', async () => {
+    await run(notion, 'ok');
+    await run(gdrive, 'ok');
+    expect(notion.calls[0]?.rules.map(({ adapterId, sessionId: id }) => [adapterId, id])).toEqual(
+      Array(2).fill(['notion', sessionId]),
+    );
+    expect(
+      gdrive.calls[0]?.rules.every((r) => r.adapterId === 'gdrive' && r.sessionId === sessionId),
+    ).toBe(true);
+    expect(gdrive.calls[0]?.rules.map((r) => r.selector.resourceId)).not.toContain(DRIVE_FOREIGN);
+  });
+
+  it('masks unverified Drive, Docs, Sheets and Slides references in Notion output', async () => {
+    const payload = [
+      `Allowed [Plan Doc](https://docs.google.com/document/d/${DRIVE_ALLOWED}/edit?usp=sharing).`,
+      `Denied [Payroll Secret](https://drive.google.com/file/d/${DRIVE_DENIED}/view).`,
+      `Image ![Salary Chart](https://drive.google.com/uc?id=${DRIVE_DENIED}&export=view)`,
+      `<a href="https://docs.google.com/spreadsheets/d/${DRIVE_DENIED}/edit">Salary Sheet</a>`,
+      `<A HREF='https://drive.google.com/drive/folders/${DRIVE_ALLOWED}'>Team Folder</A>`,
+      `<a href="https:&#x2F;&#x2F;docs.google.com/presentation/d/${DRIVE_DENIED}">Board Deck</a>`,
+      `bare https://docs.google.com/presentation/d/${DRIVE_DENIED}/edit#slide=id.p1, ok`,
+      `bare allowed https://drive.google.com/open?id=${DRIVE_ALLOWED}.`,
+      `schemeless sheets.google.com/spreadsheets/d/${DRIVE_DENIED}`,
+      `case https://drive.google.com/file/d/${DRIVE_ALLOWED.toLowerCase()}/view`,
+      `root https://drive.google.com/drive/folders/root`,
+      `home https://drive.google.com/drive/my-drive?id=${DRIVE_ALLOWED}`,
+      `empty https://drive.google.com/file/d/`,
+      `label-only https://drive.google.com/file/d/1LabelOnlyAbCdEfGhIjKlMnOpQrX/view`,
+      `write-only https://drive.google.com/file/d/${DRIVE_WRITE_ONLY}/view`,
+      `foreign https://drive.google.com/file/d/${DRIVE_FOREIGN}/view`,
+      `wrapped https://www.google.com/url?q=https%3A%2F%2Fdrive.google.com%2Ffile%2Fd%2F${DRIVE_DENIED}`,
+      `encoded [Hidden Budget](https://drive%2Egoogle%2Ecom/file/d/${DRIVE_DENIED})`,
+      `userinfo https://user@drive.google.com/file/d/${DRIVE_ALLOWED}/view`,
+      `unrelated https://example.com/docs?id=${DRIVE_ALLOWED} and https://drive.google.com.evil.example/x`,
+      `same-service https://www.notion.so/Secret-${NOTION_DENIED}`,
+    ].join('\n');
+    const { result, text } = await run(notion, payload);
+    expect(result.isError).toBe(false);
+    for (const kept of [
+      `[Plan Doc](https://docs.google.com/document/d/${DRIVE_ALLOWED}/edit?usp=sharing).`,
+      `<A HREF='https://drive.google.com/drive/folders/${DRIVE_ALLOWED}'>Team Folder</A>`,
+      `bare allowed https://drive.google.com/open?id=${DRIVE_ALLOWED}.`,
+      `unrelated https://example.com/docs?id=${DRIVE_ALLOWED} and ${MASKED}`,
+      `same-service https://www.notion.so/Secret-${NOTION_DENIED}`,
+    ]) {
+      expect(text).toContain(kept);
+    }
+    for (const hidden of [
+      DRIVE_DENIED,
+      'Payroll Secret',
+      'Salary Chart',
+      'Salary Sheet',
+      'Board Deck',
+      'Hidden Budget',
+      DRIVE_ALLOWED.toLowerCase(),
+      'folders/root',
+      'my-drive',
+      '1LabelOnly',
+      DRIVE_WRITE_ONLY,
+      DRIVE_FOREIGN,
+      'user@drive',
+    ]) {
+      expect(text, hidden).not.toContain(hidden);
+    }
+    expect(text).toContain(`Denied ${MASKED}.`);
+    expect(text).toContain(`bare ${MASKED}, ok`);
+    expect(text).toContain(`empty ${MASKED}`);
+  });
+
+  it('masks unverified Notion references in Drive output and keeps Drive links', async () => {
+    const payload = {
+      fileContent: [
+        `Roadmap [Roadmap](https://www.notion.so/acme/Roadmap-${NOTION_ALLOWED_COMPACT})`,
+        `Hyphenated https://notion.so/${NOTION_ALLOWED}`,
+        `Secret [Secret Plan](https://acme.notion.site/Secret-Plan-${NOTION_DENIED})`,
+        `<a href="https://www.notion.com/p/${NOTION_DENIED}">Layoffs Draft</a>`,
+        `child https://www.notion.so/Child-${NOTION_CHILD.replace(/-/g, '')}`,
+        `peek https://www.notion.so/${NOTION_ALLOWED_COMPACT}?v=1&p=${NOTION_DENIED}`,
+        `view https://www.notion.so/${NOTION_ALLOWED_COMPACT}?v=${NOTION_DENIED.replace(/^9/, 'c')}`,
+        `bare notion.so/${NOTION_DENIED}`,
+        `workspace https://www.notion.so/acme`,
+        `self https://drive.google.com/file/d/${DRIVE_DENIED}/view`,
+      ].join('\n'),
+    };
+    const { text } = await run(gdrive, payload, {});
+    const content = JSON.parse(text).fileContent as string;
+    expect(content).toContain(
+      `Roadmap [Roadmap](https://www.notion.so/acme/Roadmap-${NOTION_ALLOWED_COMPACT})`,
+    );
+    expect(content).toContain(`Hyphenated https://notion.so/${NOTION_ALLOWED}`);
+    expect(content).toContain(
+      `view https://www.notion.so/${NOTION_ALLOWED_COMPACT}?v=${NOTION_DENIED.replace(/^9/, 'c')}`,
+    );
+    expect(content).toContain(`self https://drive.google.com/file/d/${DRIVE_DENIED}/view`);
+    for (const hidden of [
+      NOTION_DENIED,
+      'Secret Plan',
+      'Layoffs Draft',
+      NOTION_CHILD.replace(/-/g, ''),
+      'notion.so/acme\n',
+      'notion.site',
+      'notion.com',
+    ]) {
+      expect(content, hidden).not.toContain(hidden);
+    }
+    expect(content).toContain(`workspace ${MASKED}`);
+  });
+
+  it('masks both services in third-party output and traverses nested keys and values', async () => {
+    const deniedDrive = `https://drive.google.com/file/d/${DRIVE_DENIED}/view`;
+    const deniedNotion = `https://www.notion.so/Secret-${NOTION_DENIED}`;
+    const allowedDrive = `https://drive.google.com/file/d/${DRIVE_ALLOWED}/view`;
+    const payload = {
+      items: [
+        { title: `[Payroll](${deniedDrive})`, links: [deniedNotion, allowedDrive] },
+        { [deniedDrive]: 'key', nested: { deep: [[`<a href="${deniedNotion}">Plan</a>`]] } },
+      ],
+      count: 2,
+      flag: true,
+      none: null,
+    };
+    const { text } = await run(wiki, payload);
+    const parsed = JSON.parse(text);
+    expect(parsed.count).toBe(2);
+    expect(parsed.flag).toBe(true);
+    expect(parsed.none).toBeNull();
+    expect(parsed.items[0]).toEqual({ title: MASKED, links: [MASKED, allowedDrive] });
+    expect(parsed.items[1]).toEqual({ [MASKED]: 'key', nested: { deep: [[MASKED]] } });
+    for (const hidden of [DRIVE_DENIED, NOTION_DENIED, 'Payroll', 'Plan']) {
+      expect(text).not.toContain(hidden);
+    }
+  });
+
+  it('masks large and adversarial payloads in linear time', async () => {
+    const denied = `https://drive.google.com/file/d/${DRIVE_DENIED}`;
+    const payload = [
+      randomBytes(600_000).toString('base64'),
+      '<a href="x" '.repeat(5_000),
+      '['.repeat(20_000),
+      'a.'.repeat(50_000),
+      `tail [Secret](${denied})`,
+    ].join(' ');
+    const started = performance.now();
+    const { text } = await run(notion, payload);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(text).not.toContain(DRIVE_DENIED);
+    expect(text).toContain(`tail ${MASKED}`);
+  });
+
+  it('reads session rules from the database when they are omitted', async () => {
+    db.insert(schema.workSessions)
+      .values({
+        id: sessionId,
+        userId: 'u1',
+        label: 'Mixed',
+        bindingKind: 'profile_url',
+        externalKey: 'mixed',
+        status: 'active',
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      .run();
+    for (const { id, adapterId, selector, actions, displayLabel } of sessionRules.filter(
+      (r) => r.sessionId === sessionId,
+    )) {
+      db.insert(schema.sessionScopeRules)
+        .values({
+          id,
+          userId: 'u1',
+          sessionId,
+          adapterId,
+          selectorType: 'hierarchy',
+          selector,
+          actions,
+          displayLabel,
+          addedVia: 'initial_bind',
+          createdAt: 1,
+        })
+        .run();
+    }
+    const payload = `a https://drive.google.com/file/d/${DRIVE_ALLOWED}/view b https://drive.google.com/file/d/${DRIVE_DENIED}/view`;
+    expect((await run(notion, payload, { sessionRules: null })).text).toBe(
+      `a https://drive.google.com/file/d/${DRIVE_ALLOWED}/view b ${MASKED}`,
+    );
+    // Another user's lookup of the same session ID finds no grants.
+    expect((await run(notion, payload, { sessionRules: null, userId: 'u2' })).text).toBe(
+      `a ${MASKED} b ${MASKED}`,
+    );
+    db.update(schema.workSessions).set({ status: 'revoked' }).run();
+    expect((await run(notion, payload, { sessionRules: null })).text).toBe(
+      `a ${MASKED} b ${MASKED}`,
+    );
+  });
+
+  it('keeps errors opaque and writes one metadata-only audit row per call', async () => {
+    const opaque = { content: [{ type: 'text', text: ACCESS_DENIED_OR_NOT_FOUND }], isError: true };
+    gdrive.outcome = () => ({
+      decision: 'DENY',
+      reasonCode: 'OUT_OF_SCOPE',
+      targetId: DRIVE_DENIED,
+    });
+    const call = () =>
+      runAdapterTool({
+        db,
+        now: () => 1,
+        adapter: gdrive,
+        toolName: 'gdrive_read',
+        args: {},
+        userId: 'u1',
+        sessionId,
+        rules: sessionRules,
+        sessionRules,
+        transport,
+        sessionCaps,
+      });
+    await expect(call()).resolves.toEqual(opaque);
+    gdrive.outcome = () => {
+      throw new Error(`upstream failure ${DRIVE_DENIED} Payroll`);
+    };
+    await expect(call()).resolves.toEqual(opaque);
+    gdrive.outcome = () => ({
+      decision: 'ALLOW',
+      reasonCode: 'OK',
+      sanitizedPayload: { big: 1n },
+      targetId: DRIVE_ALLOWED,
+    });
+    await expect(call()).resolves.toEqual(opaque);
+    await run(gdrive, 'ok', { targetId: DRIVE_ALLOWED });
+    await run(gdrive, 'ok', { targetId: 'Payroll' });
+    await run(gdrive, 'ok');
+    const notionTarget = randomUUID();
+    await run(notion, 'ok', { targetId: notionTarget });
+    const rows = db.select().from(schema.auditLogs).all();
+    expect(
+      rows.map(({ decision, reasonCode, targetId }) => [decision, reasonCode, targetId]),
+    ).toEqual([
+      ['DENY', 'OUT_OF_SCOPE', hashOf('gdrive', DRIVE_DENIED)],
+      ['DENY', 'ADAPTER_ERROR', null],
+      ['DENY', 'SERIALIZATION_ERROR', hashOf('gdrive', DRIVE_ALLOWED)],
+      ['ALLOW', 'OK', DRIVE_ALLOWED],
+      ['ALLOW', 'OK', hashOf('gdrive', 'Payroll')],
+      ['ALLOW', 'OK', null],
+      ['ALLOW', 'OK', notionTarget],
+    ]);
+    const serialized = JSON.stringify(rows);
+    expect(serialized).not.toContain('Payroll');
+    expect(serialized).not.toContain(DRIVE_DENIED);
+  });
+});
