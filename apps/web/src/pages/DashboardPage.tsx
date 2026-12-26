@@ -1,15 +1,81 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api.js';
+import { type AdapterStatus, api, type GatewayStatus } from '../api.js';
 import { OnboardingChecklist } from '../components/OnboardingChecklist.js';
 
 type Session = { user: { email: string }; csrfToken: string };
-type Status = { mcpUrl: string; adapters: { id: string; displayName: string; status: string }[] };
+type Status = GatewayStatus;
 
 const adapterStatusLabels: Record<string, string> = {
   active: '연결됨',
   not_connected: '연결 안 됨',
+  not_configured: '서버 설정 필요',
   reauth_required: '다시 로그인 필요',
 };
+
+/** The exact OAuth redirect URI to register for the operator's Google Cloud OAuth client. */
+export function googleCallbackUrl(publicBaseUrl: string) {
+  return `${publicBaseUrl.replace(/\/+$/, '')}/api/adapters/gdrive/callback`;
+}
+
+function connected(adapter: AdapterStatus) {
+  return adapter.configured && adapter.status !== 'not_connected';
+}
+
+function AdapterNotice({
+  adapter,
+  publicBaseUrl,
+}: {
+  adapter: AdapterStatus;
+  publicBaseUrl: string;
+}) {
+  if (!adapter.configured) {
+    if (adapter.id !== 'gdrive') {
+      return <p>서버에서 이 서비스를 설정해야 연결할 수 있습니다.</p>;
+    }
+    return (
+      <div>
+        <p>
+          Google Drive를 연결하려면 서버 운영자가 개인 Google Cloud OAuth 클라이언트를 만들고 서버
+          환경 변수 <code>GOOGLE_CLIENT_ID</code>와 <code>GOOGLE_CLIENT_SECRET</code>을 함께 설정한
+          뒤 서버를 다시 시작해야 합니다.
+        </p>
+        <p>
+          OAuth 클라이언트의 승인된 리디렉션 URI에는 다음 주소를 그대로 등록하세요.{' '}
+          <code>{googleCallbackUrl(publicBaseUrl)}</code>
+        </p>
+        <p>
+          설정 전에는 Google Drive 범위가 멈춰 있고 ScopeMCP는 Google에 요청을 보내지 않습니다.
+          Notion은 그대로 사용할 수 있습니다.
+        </p>
+      </div>
+    );
+  }
+  if (!connected(adapter)) return null;
+  if (adapter.id === 'notion') {
+    return (
+      <p>
+        연결을 해제해도 Notion에는 연결이 남아 있습니다. Notion 설정 &gt; 연결에서 ScopeMCP를
+        제거하세요.
+      </p>
+    );
+  }
+  if (adapter.id === 'gdrive') {
+    return (
+      <div>
+        <p>
+          연결을 해제하거나 다른 Google 계정으로 다시 연결하면 이 사용자의 모든 Google Drive 범위와
+          대기 중인 Google Drive 승인 요청이 삭제됩니다. 같은 Google 계정으로 다시 연결하면 범위가
+          유지됩니다.
+        </p>
+        <p>
+          ScopeMCP는 연결을 해제할 때 Google 토큰 철회를 시도합니다. Google 계정 관리 &gt; 보안 &gt;
+          타사 앱 및 서비스에서 남은 ScopeMCP 접근 권한을 확인하고 제거하세요.
+        </p>
+      </div>
+    );
+  }
+  return null;
+}
 
 export function DashboardPage() {
   const [session, setSession] = useState<Session>();
@@ -40,8 +106,10 @@ export function DashboardPage() {
     load().catch(() => setError('게이트웨이 정보를 불러올 수 없습니다.'));
   }, []);
 
-  async function updateConnection(adapterId: string, action: 'connect' | 'disconnect') {
-    if (!session) return;
+  async function updateConnection(adapter: AdapterStatus, action: 'connect' | 'disconnect') {
+    // An unconfigured service is never contacted.
+    if (!session || !adapter.configured) return;
+    const adapterId = adapter.id;
     setBusy(true);
     setError('');
     const url = new URL(window.location.href);
@@ -138,29 +206,24 @@ export function DashboardPage() {
                 {adapter.displayName} · {adapterStatusLabels[adapter.status] ?? adapter.status}{' '}
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={() => updateConnection(adapter.id, 'connect')}
+                  disabled={busy || !adapter.configured}
+                  onClick={() => updateConnection(adapter, 'connect')}
                 >
-                  {adapter.status === 'not_connected' ? '연결' : '다시 연결'}
+                  {connected(adapter) ? '다시 연결' : '연결'}
                 </button>
-                {adapter.status !== 'not_connected' && (
+                {connected(adapter) && (
                   <>
                     {' '}
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => updateConnection(adapter.id, 'disconnect')}
+                      onClick={() => updateConnection(adapter, 'disconnect')}
                     >
                       연결 해제
                     </button>
-                    {adapter.id === 'notion' && (
-                      <p>
-                        연결을 해제해도 Notion에는 연결이 남아 있습니다. Notion 설정 &gt; 연결에서
-                        ScopeMCP를 제거하세요.
-                      </p>
-                    )}
                   </>
                 )}
+                <AdapterNotice adapter={adapter} publicBaseUrl={status.publicBaseUrl} />
               </li>
             ))}
           </ul>
