@@ -387,6 +387,62 @@ describe('gdrive_read 0-Leak masking', () => {
     expectNoSecrets(payload);
   });
 
+  it('masks an outside reference joined to or nested in an approved URL', async () => {
+    const joined = `https://docs.google.com/document/d/${ID.doc}/edit,https://docs.google.com/spreadsheets/d/${ID.outsideDoc}/edit`;
+    const nested = `https://docs.google.com/document/d/${ID.doc}/edit?next=https%3A%2F%2Fdocs.google.com%2Fspreadsheets%2Fd%2F${ID.outsideDoc}%2Fedit`;
+    const raw = `https://docs.google.com/document/d/${ID.doc}/edit#drive.google.com/file/d/${ID.outsideDoc}`;
+    const ws = createDriveWorkspace(driveTree());
+    ws.update(ID.doc, {
+      body: [joined, nested, raw, `[x](${joined})`, `<a href="${nested}">x</a>`].join('\n'),
+      title: `Plan ${joined}`,
+    });
+    const payload = await readText(ws, [scopeRule(ID.allowed)], ID.doc);
+    expect(payload.text.split('\n')).toEqual([MASK, MASK, MASK, MASK, MASK]);
+    expect(payload.title).toBe(`Plan ${MASK}`);
+    const list = await results(ws, [scopeRule(ID.allowed)], 'plan');
+    expect(list[0]).toMatchObject({ id: ID.doc, title: `Plan ${MASK}` });
+    expectNoSecrets([payload, list]);
+    // Two approved references joined together are kept.
+    const both = `https://docs.google.com/document/d/${ID.doc}/edit,https://docs.google.com/document/d/${ID.allowed}/edit`;
+    expect(maskDriveText(both, new Set([ID.doc, ID.allowed]))).toBe(both);
+  });
+
+  it('masks reference-style Markdown links with their labels', async () => {
+    const outside = `https://docs.google.com/spreadsheets/d/${ID.outsideDoc}/edit`;
+    const body = [
+      '[Salary LABEL-SECRET][ref]',
+      '![LABEL-SECRET image][Img]',
+      '[LABEL-SECRET collapsed][]',
+      `[LABEL-SECRET collapsed]: <${outside}> "LABEL-SECRET title"`,
+      'Shortcut [LABEL-SECRET   short] here',
+      '[Kept label][keep]',
+      '[Unknown][missing]',
+      '',
+      `[ref]: ${outside}`,
+      `   [img]: ${outside}`,
+      `[label-secret short]: ${outside}`,
+      `[keep]: https://docs.google.com/document/d/${ID.doc}/edit`,
+    ].join('\n');
+    const ws = createDriveWorkspace(driveTree());
+    ws.update(ID.doc, { body });
+    const payload = await readText(ws, [scopeRule(ID.allowed)], ID.doc);
+    expect(payload.text.split('\n')).toEqual([
+      MASK,
+      MASK,
+      MASK,
+      MASK,
+      `Shortcut ${MASK} here`,
+      '[Kept label][keep]',
+      '[Unknown][missing]',
+      '',
+      MASK,
+      MASK,
+      MASK,
+      `[keep]: https://docs.google.com/document/d/${ID.doc}/edit`,
+    ]);
+    expectNoSecrets(payload);
+  });
+
   it('keeps references to IDs that the session approved directly', () => {
     const permitted = new Set(['KeptId']);
     expect(maskDriveText('https://drive.google.com/file/d/KeptId/view', permitted)).toBe(
