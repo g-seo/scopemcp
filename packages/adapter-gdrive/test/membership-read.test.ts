@@ -198,6 +198,24 @@ describe('gdrive_read speculative read and Early-Stop walk', () => {
     expect(readCalls(ws)).toHaveLength(0);
   });
 
+  it('denies a cycle proven by the metadata of the approved boundary itself', async () => {
+    for (const boundaryParent of ['Allowed', 'DocA', 'Mid']) {
+      const ws = createDriveWorkspace([
+        { id: 'Allowed', title: 'Allowed', kind: 'folder', parent: boundaryParent },
+        { id: 'Mid', title: 'Mid', kind: 'folder', parent: 'Allowed' },
+        { id: 'DocA', title: 'Doc', kind: 'file', parent: 'Mid', body: 'private body' },
+      ]);
+      expectDenied(await read(ws, [scopeRule('Allowed')], 'DocA'), 'CYCLE', 'DocA');
+      // The cycle is visible without fetching anything above the boundary.
+      expect(ws.calls.filter(({ name }) => name === 'get_file_metadata')).toHaveLength(3);
+    }
+    const direct = createDriveWorkspace([
+      { id: 'Allowed', title: 'Allowed', kind: 'folder', parent: 'Allowed' },
+      { id: 'DocA', title: 'Doc', kind: 'file', parent: 'Allowed', body: 'private body' },
+    ]);
+    expectDenied(await read(direct, [scopeRule('Allowed')], 'DocA'), 'CYCLE', 'DocA');
+  });
+
   it('denies ancestor cycles, non-folder ancestors and walks beyond the depth limit', async () => {
     const ws = createDriveWorkspace([
       { id: 'CycA', title: 'A', kind: 'folder', parent: 'CycB' },
@@ -359,6 +377,55 @@ describe('gdrive_read Shared Drive boundaries', () => {
       await read(rootMismatch, rules, ID.sdRootDoc),
       'SHARED_DRIVE_CONFLICT',
       ID.sdRootDoc,
+    );
+  });
+
+  it('denies a shared drive root that reports a parent, even through an explicit parent', async () => {
+    const tree = (omitParent: boolean): DriveNode[] => [
+      { id: 'Other', title: 'Other', kind: 'folder' },
+      { id: 'Allowed', title: 'Allowed', kind: 'folder', parent: 'Other', sharedDrive: 'Allowed' },
+      {
+        id: 'DocA',
+        title: 'Doc',
+        kind: 'file',
+        parent: 'Allowed',
+        omitParent,
+        sharedDrive: 'Allowed',
+        body: 'private body',
+      },
+      { id: 'Inner', title: 'Inner', kind: 'folder', parent: 'Allowed', sharedDrive: 'Allowed' },
+      {
+        id: 'InnerDoc',
+        title: 'Inner doc',
+        kind: 'file',
+        parent: 'Inner',
+        sharedDrive: 'Allowed',
+        body: 'private body',
+      },
+    ];
+    const rules = [scopeRule('Allowed')];
+    for (const omitParent of [false, true]) {
+      const ws = createDriveWorkspace(tree(omitParent));
+      expectDenied(await read(ws, rules, 'DocA'), 'SHARED_DRIVE_CONFLICT', 'DocA');
+      expectDenied(await read(ws, rules, 'InnerDoc'), 'SHARED_DRIVE_CONFLICT', 'InnerDoc');
+      expect(ws.calls.some(({ args }) => args.fileId === 'Other')).toBe(false);
+    }
+    // A shared drive root may not be the item itself while it reports a parent.
+    const self = createDriveWorkspace([
+      { id: 'Other', title: 'Other', kind: 'folder' },
+      {
+        id: 'SelfRoot',
+        title: 'Self',
+        kind: 'file',
+        parent: 'Other',
+        sharedDrive: 'SelfRoot',
+        body: 'private body',
+      },
+    ]);
+    expectDenied(
+      await read(self, [scopeRule('Other')], 'SelfRoot'),
+      'SHARED_DRIVE_CONFLICT',
+      'SelfRoot',
     );
   });
 
