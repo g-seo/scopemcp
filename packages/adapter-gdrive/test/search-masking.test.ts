@@ -468,7 +468,7 @@ describe('gdrive_read 0-Leak masking', () => {
       '[Unknown][missing]',
       '',
       MASK,
-      MASK,
+      `   ${MASK}`,
       MASK,
       `[keep]: https://docs.google.com/document/d/${ID.doc}/edit`,
     ]);
@@ -652,6 +652,104 @@ describe('gdrive_read 0-Leak masking', () => {
       expect(title).toBe(input);
     });
 
+    const hidden = [
+      `https://drive%2Egoogle.com/open?x=1%26id=${doc}%23%20&id=${out}`,
+      `https://drive%2Egoogle.com/open?x=1%26id=${doc}%23%0A&id=${out}`,
+      `https://docs&Tab;.google.com/document/d/${out}/edit`,
+      `https://docs&NewLine;.google.com/document/d/${out}/edit`,
+      `https://docs&#9;.google.com/document/d/${out}/edit`,
+      `https://do&shy;cs.google.com/document/d/${out}/edit`,
+      `https://docs&#173;.google.com/document/d/${out}/edit`,
+      `https://docs\u00ad.google.com/document/d/${out}/edit`,
+      `https://docs\u200b.google.com/document/d/${out}/edit`,
+      `https://docs\\.google.com/document/d/${out}/edit`,
+      `https://drive.google.com\\file\\d\\${out}\\view`,
+    ];
+    const hiddenMarkers = ['Salary', out, 'Title', '&Tab', '&shy', '&#', '\u00ad', '\u200b', '\\'];
+
+    it.each(
+      hidden.flatMap((url) => [
+        `[Salary forecast](${url} (Title))`,
+        `<a href="${url}">Salary forecast</a>`,
+      ]),
+    )('masks the hidden reference %s whole', async (input) => {
+      const { payload, title, serialized } = await readAndSearch(input);
+      expect(payload.text).toBe(MASK);
+      expect(payload.title).toBe(MASK);
+      expect(title).toBe(MASK);
+      for (const marker of hiddenMarkers) expect(serialized).not.toContain(marker);
+    });
+
+    it.each(
+      hidden.filter(
+        (url) => !url.includes('&Tab;') && !url.includes('&NewLine;') && !url.includes('&#9;'),
+      ),
+    )('masks the hidden bare URL %s', async (url) => {
+      const { payload, title, serialized } = await readAndSearch(`forecast ${url}`);
+      expect(payload.text).toBe(`forecast ${MASK}`);
+      expect(title).toBe(`forecast ${MASK}`);
+      expect(serialized).not.toContain(out);
+    });
+
+    it('masks a literal tab inside an HTML destination', async () => {
+      const input = `<a href="https://docs\t.google.com/document/d/${out}/edit">Salary forecast</a>`;
+      const { payload, serialized } = await readAndSearch(input);
+      expect(payload.text).toBe(MASK);
+      expect(serialized).not.toContain(out);
+    });
+
+    it.each([
+      `[Salary forecast [team [Q1]]](https://docs.google.com/document/d/${out}/edit (Title))`,
+      `[Salary forecast [a [b [c [d]]]]](https://docs.google.com/document/d/${out}/edit "Title")`,
+      `![Salary forecast [team [Q1]]](https://docs.google.com/document/d/${out}/edit)`,
+      `[Salary [team]\nforecast [Q1]](https://docs.google.com/document/d/${out}/edit\n(Title))`,
+      `[Salary forecast](https://docs.google.com/document/d/${out}/edit "Ti)tle")`,
+      `[Salary forecast](<https://docs.google.com/document/d/${out}/edit)x> (Title))`,
+    ])('masks the CommonMark link %s with its whole label and title', async (input) => {
+      const { payload, title, serialized } = await readAndSearch(input);
+      expect(payload.text).toBe(MASK);
+      expect(title).toBe(MASK);
+      for (const marker of ['Salary', 'team', 'Q1', 'Title', 'Ti)tle', out]) {
+        expect(serialized).not.toContain(marker);
+      }
+    });
+
+    it.each([
+      [
+        'a blockquote',
+        '> [r]:\n>   https://docs.google.com/document/d/OUT/edit\n>   "Confidential"',
+        '> ',
+      ],
+      [
+        'a list item',
+        '- [r]:\n  https://docs.google.com/document/d/OUT/edit\n  "Confidential"',
+        '- ',
+      ],
+      [
+        'an ordered list item',
+        '1. [r]: https://docs.google.com/document/d/OUT/edit "Confidential"',
+        '1. ',
+      ],
+      [
+        'a nested quote and list',
+        '> - [r]:\n>   <https://docs.google.com/document/d/OUT/edit> (Confidential)',
+        '> - ',
+      ],
+      [
+        'a multiline title',
+        '> [r]: https://docs.google.com/document/d/OUT/edit "Confi\n> dential"',
+        '> ',
+      ],
+    ])(
+      'masks a reference definition inside %s and the labels that use it',
+      async (_, definition, prefix) => {
+        const body = `[Salary forecast][r] and [r] and [R][]\n\n${definition.replaceAll('OUT', out)}`;
+        const { payload, serialized } = await readAndSearch(body);
+        expect(payload.text).toBe(`${MASK} and ${MASK} and ${MASK}\n\n${prefix}${MASK}`);
+        for (const marker of ['Salary', 'Confi', out]) expect(serialized).not.toContain(marker);
+      },
+    );
+
     it('masks smuggled and Unicode-dot references in ancestor path titles', async () => {
       const ws = createDriveWorkspace(driveTree());
       ws.update(ID.sub, {
@@ -683,6 +781,10 @@ describe('gdrive_read 0-Leak masking', () => {
     ['dotted labels', 'a.'.repeat(20000)],
     ['an unclosed definition title', `[x]:\n${' '.repeat(20000)}"${'a'.repeat(20000)}`],
     ['many link openers', '[a]('.repeat(10000)],
+    ['many unclosed anchors', '<a href=x>'.repeat(10000)],
+    ['many nested brackets', '['.repeat(20000) + ']('.repeat(10000)],
+    ['many full references', '[a]['.repeat(10000)],
+    ['many container definitions', '> - [a]: x "'.repeat(5000)],
   ])('masks text with %s in bounded time', (_, input) => {
     const start = performance.now();
     maskDriveText(input, new Set([ID.doc]));

@@ -3,41 +3,28 @@ import type { DriveRule, MembershipProof } from './membership.js';
 
 export const MASK = '[masked]';
 
+/*
+ * Masking works in two steps. First, it finds the extent of every link-like unit: inline links,
+ * reference links and their definitions, HTML anchors, angle links and bare URL tokens. Each
+ * scanner may overshoot the real CommonMark or HTML extent but never stops short of it. Second,
+ * it inspects each unit in every raw, decoded and normalized form and masks it whole if any form
+ * names a Drive ID outside the permitted set.
+ */
+
 // Bare text is checked in runs between whitespace and angle brackets, which never appear
 // unencoded in a URL. A leaking run is masked whole, including its parentheses and quotes.
 const URL_TOKEN = /[^\s<>]+/g;
+const ANGLE_LINK = /<[^\s<>]+>/g;
 // One Drive host occurrence. Several can hide in one URL, joined or nested in its query. It must
 // start at a host label boundary, which also keeps the scan linear on long words.
 const DRIVE_HOST =
   /(?<![a-z0-9-])(?:https?:\/\/)?(?:[a-z0-9-]{1,63}\.){0,8}(?:drive|docs|sheets|slides)\.google\.com\b/gi;
-// The text after a host occurrence that is scanned for IDs, and the part parsed as its URL.
-const SEGMENT_TEXT = /^[^\s<>]*/;
 const URL_TEXT = /^[^\s<>"'`]*/;
 // Every ID a Drive URL could name, in its path or in any id parameter, wherever it appears.
 const PATH_ID = /\/(?:d|folders)\/([A-Za-z0-9_-]+)/g;
 const QUERY_ID = /[?&#;]id=([A-Za-z0-9_-]+)/gi;
-
-// A label may hold one level of balanced brackets. As in CommonMark, an unmatched '[' starts a
-// new label, which also keeps the scan linear.
-const LABEL = String.raw`(?:\\.|[^[\]\\]|\[(?:\\.|[^[\]\\])*\])*`;
-const TITLE = String.raw`(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))`;
-// A non-empty destination, with one level of balanced parentheses, and an optional title.
-const DESTINATION = String.raw`(?:<(?:\\.|[^<>\\\r\n])*>|(?:\\.|[^\s()\\]|\((?:\\.|[^\s()\\])*\))+)`;
-const MARKDOWN_LINK = new RegExp(
-  String.raw`!?\[${LABEL}\]\(\s*(?:${DESTINATION}(?:\s+${TITLE})?\s*)?\)`,
-  'g',
-);
-// An inline link the pattern above cannot close, checked to the end of its line.
-const OPEN_MARKDOWN_LINK = new RegExp(String.raw`!?\[${LABEL}\]\([^\r\n]*`, 'g');
-// A definition's destination may start on the next line, and its title may follow on another.
-const REFERENCE_DEFINITION = new RegExp(
-  String.raw`^[ \t]{0,3}\[((?:\\.|[^[\]\\])+)\]:[ \t]*(?:\r?\n[ \t]*)?(?:<(?:\\.|[^<>\\\r\n])*>|\S+)(?:[ \t]*(?:\r?\n[ \t]*)?${TITLE})?[^\r\n]*$`,
-  'gm',
-);
-const REFERENCE_LINK = new RegExp(String.raw`!?\[(${LABEL})\][ \t]?\[((?:\\.|[^[\]\\])*)\]`, 'g');
-const SHORTCUT_REFERENCE = new RegExp(String.raw`!?\[(${LABEL})\](?![(\[:])`, 'g');
-const HTML_ANCHOR = /<a\b([^>]*?)>[\s\S]*?<\/a\s*>/gi;
-const ANGLE_LINK = /<((?:[a-z][a-z0-9+.-]*:)?[^\s<>]+)>/gi;
+// Text that can only be Drive-related after decoding or normalization. Anything else is plain.
+const NEEDS_INSPECTION = /google|[%&\\]|[^ -~]/i;
 
 const ASCII_ESCAPE = /%([0-7][0-9a-f])/gi;
 const ESCAPE_RUN = /(?:%[0-9a-f]{2})+/gi;
@@ -55,6 +42,13 @@ const NAMED_ENTITIES: Record<string, string> = {
   lpar: '(',
   rpar: ')',
   commat: '@',
+  tab: '\t',
+  newline: '\n',
+  shy: '\u00ad',
+  nbsp: '\u00a0',
+  zerowidthspace: '\u200b',
+  zwj: '\u200d',
+  zwnj: '\u200c',
 };
 const ENTITY = /&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]+));?/gi;
 // Escapes or references that remain after the last decoding round could still hide a URL.
@@ -64,6 +58,10 @@ const LEFTOVER = new RegExp(
 );
 // Ideographic and fullwidth full stops separate host labels like '.' does.
 const UNICODE_DOTS = /[\u3002\uff0e\uff61]/g;
+// URL parsers drop tabs and line breaks, and IDNA ignores soft hyphens and other invisible
+// characters. Unknown named references are dropped as well, so they cannot split a host.
+const IGNORED =
+  /[\t\n\r\u00ad\u061c\u115f\u1160\u17b4\u17b5\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0]|\u034f|[\u180b-\u180f]|[\ufe00-\ufe0f]|&[a-z][a-z0-9]{1,31};/gi;
 
 function decodeEntities(text: string): string {
   return text.replace(ENTITY, (entity, decimal?: string, hex?: string, name?: string) => {
@@ -71,11 +69,6 @@ function decodeEntities(text: string): string {
     const code = Number.parseInt(decimal ?? hex ?? '', decimal ? 10 : 16);
     return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
   });
-}
-
-/** Resolves character references and Unicode host dots. Used only to inspect, never to output. */
-function normalizeView(text: string): string {
-  return decodeEntities(text).normalize('NFKC').replace(UNICODE_DOTS, '.');
 }
 
 /** One percent-decoding round. A malformed escape, such as a literal '5%', keeps the others. */
@@ -96,21 +89,32 @@ function decodeRound(text: string): string {
 }
 
 /**
- * The raw text and each normalized and decoded form of it, up to three decoding levels. Every
- * form is inspected, because decoding can rewrite query boundaries. Null means deeper encoding
- * remains, which cannot be verified.
+ * The raw text and each entity-resolved and percent-decoded form of it, up to three decoding
+ * levels. Every form is inspected, because decoding can rewrite query boundaries. Null means
+ * deeper encoding remains, which cannot be verified.
  */
-function views(text: string): string[] | null {
+function decodedForms(text: string): string[] | null {
   const list = [text];
-  let current = normalizeView(text);
+  let current = decodeEntities(text);
   if (current !== text) list.push(current);
   for (let round = 0; round < MAX_DECODE_ROUNDS; round += 1) {
-    const next = normalizeView(decodeRound(current));
+    const next = decodeEntities(decodeRound(current));
     if (next === current) return list;
     list.push(next);
     current = next;
   }
   return LEFTOVER.test(current) ? null : list;
+}
+
+/**
+ * How a URL parser may read one form: Unicode-normalized, with host dots unified and ignored
+ * characters removed. A backslash is either a CommonMark escape or a path separator.
+ */
+function skeletons(form: string): string[] {
+  const base = form.normalize('NFKC').replace(UNICODE_DOTS, '.').replace(IGNORED, '');
+  return base.includes('\\')
+    ? [base, base.replaceAll('\\', ''), base.replaceAll('\\', '/')]
+    : [base];
 }
 
 function trimUrl(text: string): string {
@@ -136,59 +140,272 @@ function linkedId(text: string): string | null {
 }
 
 /**
- * True when any form of the text names a Drive ID that is not permitted, or when a Drive
- * reference cannot be resolved to a concrete ID in its fully decoded form.
+ * True when the unit names a Drive ID that is not permitted in any of its forms, or when a Drive
+ * reference in its fully decoded form cannot be resolved to a concrete ID.
  */
-function leaks(text: string, permitted: ReadonlySet<string>): boolean {
-  const forms = views(text);
-  if (!forms) return true;
-  const last = forms.length - 1;
-  return forms.some((form, index) => {
-    const starts = [...form.matchAll(DRIVE_HOST)].map((match) => match.index);
-    // Check each host occurrence up to the next one, so an approved URL cannot carry another.
-    return starts.some((start, position) => {
-      const rest = form.slice(start, starts[position + 1] ?? form.length);
-      const segment = SEGMENT_TEXT.exec(rest)?.[0] ?? '';
-      const candidates = [...segment.matchAll(PATH_ID), ...segment.matchAll(QUERY_ID)];
-      if (candidates.some(([, id]) => isConcreteDriveId(id) && !permitted.has(id))) return true;
-      const id = linkedId(URL_TEXT.exec(segment)?.[0] ?? '');
-      if (id !== null) return !permitted.has(id);
-      // An earlier form may not parse, for example with an encoded path separator.
-      return index === last;
-    });
-  });
+function leaks(unit: string, permitted: ReadonlySet<string>): boolean {
+  if (!NEEDS_INSPECTION.test(unit)) return false;
+  const decoded = decodedForms(unit);
+  if (!decoded) return true;
+  const forms = decoded.map((form) => [form, ...skeletons(form)]);
+  const all = forms.flat();
+  if (!all.some((form) => form.match(DRIVE_HOST))) return false;
+
+  // Every ID that any form could name must be permitted, wherever it appears in the unit.
+  for (const form of all) {
+    for (const [, id] of [...form.matchAll(PATH_ID), ...form.matchAll(QUERY_ID)]) {
+      if (isConcreteDriveId(id) && !permitted.has(id)) return true;
+    }
+  }
+  const final = forms.length - 1;
+  return forms.some((group, index) =>
+    group.some((form) => {
+      const starts = [...form.matchAll(DRIVE_HOST)].map((match) => match.index);
+      return starts.some((start, position) => {
+        const segment = form.slice(start, starts[position + 1] ?? form.length);
+        const id = linkedId(URL_TEXT.exec(segment)?.[0] ?? '');
+        if (id !== null) return !permitted.has(id);
+        // An earlier form may not parse, for example with an encoded path separator.
+        return index === final;
+      });
+    }),
+  );
 }
 
 function referenceLabel(label: string): string {
   return label.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
+/** Paragraph bounds: runs of lines that are not blank after removing quote markers. */
+function paragraphs(text: string) {
+  const lineStarts = [0];
+  for (const match of text.matchAll(/\n/g)) lineStarts.push(match.index + 1);
+  const lineEnd = (line: number) => {
+    const next = lineStarts[line + 1];
+    if (next === undefined) return text.length;
+    return text[next - 2] === '\r' ? next - 2 : next - 1;
+  };
+  const blank = lineStarts.map((start, line) => /^[ \t>]*$/.test(text.slice(start, lineEnd(line))));
+  const first: number[] = [];
+  const last: number[] = [];
+  for (let line = 0; line < lineStarts.length; line += 1) {
+    first[line] = line > 0 && !blank[line - 1] && !blank[line] ? (first[line - 1] ?? line) : line;
+  }
+  for (let line = lineStarts.length - 1; line >= 0; line -= 1) {
+    last[line] =
+      line < lineStarts.length - 1 && !blank[line + 1] && !blank[line]
+        ? (last[line + 1] ?? line)
+        : line;
+  }
+  const lineOf = (index: number) => {
+    let low = 0;
+    let high = lineStarts.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if ((lineStarts[middle] ?? 0) <= index) low = middle;
+      else high = middle - 1;
+    }
+    return low;
+  };
+  return {
+    lineOf,
+    lineStart: (line: number) => lineStarts[line] ?? text.length,
+    lineEnd,
+    lineCount: lineStarts.length,
+    start: (index: number) => lineStarts[first[lineOf(index)] ?? 0] ?? 0,
+    end: (index: number) => lineEnd(last[lineOf(index)] ?? 0),
+  };
+}
+
+/**
+ * The end of an inline link destination and title that starts after '('. Balanced parentheses,
+ * escapes, an angle destination and quoted titles only extend it. An unclosed link runs to the
+ * end of its paragraph.
+ */
+function inlineLinkEnd(text: string, from: number, limit: number): number {
+  let depth = 1;
+  let index = from;
+  while (index < limit && /\s/.test(text[index] ?? '')) index += 1;
+  if (text[index] === '<') {
+    const close = text.indexOf('>', index);
+    if (close !== -1 && close < limit) index = close + 1;
+  }
+  while (index < limit) {
+    const char = text[index];
+    if (char === '\\') {
+      index += 2;
+      continue;
+    }
+    if ((char === '"' || char === "'") && /\s/.test(text[index - 1] ?? '')) {
+      const close = text.indexOf(char, index + 1);
+      if (close !== -1 && close < limit) {
+        index = close + 1;
+        continue;
+      }
+    }
+    if (char === '(') depth += 1;
+    if (char === ')') {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+    index += 1;
+  }
+  return limit;
+}
+
+// A definition label at a line start, after any block quote or list markers.
+const DEFINITION_START =
+  /^(?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*(\[((?:\\.|[^[\]\\]){1,999})\]:)/gm;
+const CONTAINER_PREFIX = /^(?:[ \t]*>)*[ \t]*/;
+
+/**
+ * The end of a reference definition whose ':' ends at `from`: its destination on the same or the
+ * next line, and a title that starts on the destination line or the line after it.
+ */
+function definitionEnd(text: string, from: number, bounds: ReturnType<typeof paragraphs>) {
+  const limit = bounds.end(from);
+  const restOfLine = (index: number) => {
+    const line = bounds.lineOf(index);
+    return { line, end: bounds.lineEnd(line) };
+  };
+  // Skip to the destination, which may start on the next line after container markers.
+  let index = from;
+  while (index < limit && /[ \t]/.test(text[index] ?? '')) index += 1;
+  let { line, end } = restOfLine(index);
+  if (index >= end && line + 1 < bounds.lineCount && bounds.lineStart(line + 1) <= limit) {
+    line += 1;
+    end = bounds.lineEnd(line);
+    const start = bounds.lineStart(line);
+    index = start + (CONTAINER_PREFIX.exec(text.slice(start, end))?.[0].length ?? 0);
+  }
+  if (text[index] === '<') {
+    const close = text.indexOf('>', index);
+    index = close !== -1 && close < end ? close + 1 : end;
+  } else {
+    while (index < end && !/\s/.test(text[index] ?? '')) index += 1;
+  }
+  // A title may follow on the same line or start on the next one.
+  while (index < end && /[ \t]/.test(text[index] ?? '')) index += 1;
+  if (index >= end && line + 1 < bounds.lineCount && bounds.lineStart(line + 1) <= limit) {
+    const start = bounds.lineStart(line + 1);
+    const next =
+      start + (CONTAINER_PREFIX.exec(text.slice(start, bounds.lineEnd(line + 1)))?.[0].length ?? 0);
+    if (/["'(]/.test(text[next] ?? '')) index = next;
+  }
+  const opener = text[index];
+  if (opener !== '"' && opener !== "'" && opener !== '(') return end;
+  const closer = opener === '(' ? ')' : opener;
+  for (let at = index + 1; at < limit; at += 1) {
+    if (text[at] === '\\') at += 1;
+    else if (text[at] === closer) return bounds.lineEnd(bounds.lineOf(at));
+  }
+  return limit;
+}
+
+function closingTags(text: string): number[] {
+  return [...text.matchAll(/<\/a\s*>/gi)].map((match) => match.index + match[0].length);
+}
+
 /**
  * Masks every Drive, Docs, Sheets and Slides reference whose exact ID is outside `permitted`.
- * Links are masked with their labels. Unrelated links and permitted references are kept.
+ * Links are masked with their labels and titles. Unrelated links and permitted references are
+ * kept byte for byte.
  */
 export function maskDriveText(text: string, permitted: ReadonlySet<string>): string {
-  // Reference-style links keep their label away from the URL, so collect leaking labels first.
+  const bounds = paragraphs(text);
+  const ranges: [number, number][] = [];
+  const check = (start: number, end: number) => {
+    if (end > start && leaks(text.slice(start, end), permitted)) ranges.push([start, end]);
+  };
+
+  // Reference definitions. Their labels are collected before any reference is resolved.
   const leakingLabels = new Set<string>();
-  for (const [definition, label = ''] of text.matchAll(REFERENCE_DEFINITION)) {
-    if (leaks(definition, permitted)) leakingLabels.add(referenceLabel(label));
+  let covered = 0;
+  for (const match of text.matchAll(DEFINITION_START)) {
+    const [whole, bracket = '', label = ''] = match;
+    const start = match.index + whole.length - bracket.length;
+    if (start < covered) continue;
+    const end = definitionEnd(text, match.index + whole.length, bounds);
+    covered = end;
+    if (leaks(text.slice(start, end), permitted)) {
+      leakingLabels.add(referenceLabel(label));
+      ranges.push([start, end]);
+    }
   }
-  // Mask links that can span lines before definitions, whose replacement could otherwise remove
-  // their closing syntax. A link is masked whole when its label, target or title leaks.
-  const whole = (link: string) => (leaks(link, permitted) ? MASK : link);
-  return text
-    .replace(MARKDOWN_LINK, whole)
-    .replace(OPEN_MARKDOWN_LINK, whole)
-    .replace(HTML_ANCHOR, whole)
-    .replace(REFERENCE_LINK, (link, label: string, reference: string) =>
-      leakingLabels.has(referenceLabel(reference || label)) ? MASK : link,
-    )
-    .replace(SHORTCUT_REFERENCE, (link, label: string) =>
-      leakingLabels.has(referenceLabel(label)) ? MASK : link,
-    )
-    .replace(REFERENCE_DEFINITION, whole)
-    .replace(ANGLE_LINK, (link, url: string) => (leaks(url, permitted) ? MASK : link))
-    .replace(URL_TOKEN, whole);
+
+  // Inline links and full, collapsed and shortcut references. Each ']' closes the nearest open
+  // '[' in its paragraph, as in CommonMark, so nested labels stay inside their link.
+  const openers: number[] = [];
+  let paragraphEnd = -1;
+  for (let index = 0; index < text.length; index += 1) {
+    if (index > paragraphEnd) {
+      openers.length = 0;
+      paragraphEnd = bounds.end(index);
+    }
+    const char = text[index];
+    if (char === '\\') {
+      index += 1;
+      continue;
+    }
+    if (char === '[') {
+      openers.push(index);
+      continue;
+    }
+    if (char !== ']') continue;
+    const opener = openers.pop();
+    if (opener === undefined) continue;
+    const start = text[opener - 1] === '!' ? opener - 1 : opener;
+    const after = text[index + 1];
+    if (after === '(') {
+      const end = inlineLinkEnd(text, index + 2, paragraphEnd);
+      // The whole link was inspected, so its destination and title are not parsed again.
+      if (leaks(text.slice(start, end), permitted)) ranges.push([start, end]);
+      openers.length = 0;
+      index = end - 1;
+      continue;
+    }
+    const label = text.slice(opener + 1, index);
+    if (after === '[') {
+      const close = text.indexOf(']', index + 2);
+      const reference = close === -1 || close > paragraphEnd ? null : text.slice(index + 2, close);
+      if (reference !== null && reference.length <= 999 && !reference.includes('[')) {
+        if (leakingLabels.has(referenceLabel(reference.trim() ? reference : label))) {
+          ranges.push([start, close + 1]);
+          openers.length = 0;
+          index = close;
+        }
+        continue;
+      }
+    }
+    if (leakingLabels.has(referenceLabel(label))) ranges.push([start, index + 1]);
+  }
+
+  // HTML anchors, through their closing tag or to the end of the paragraph.
+  const closes = closingTags(text);
+  let next = 0;
+  covered = 0;
+  for (const match of text.matchAll(/<a\b/gi)) {
+    // An anchor that starts inside an earlier one was inspected as part of it.
+    if (match.index < covered) continue;
+    while (next < closes.length && (closes[next] ?? 0) <= match.index) next += 1;
+    covered = closes[next] ?? bounds.end(match.index);
+    check(match.index, covered);
+  }
+  for (const match of text.matchAll(ANGLE_LINK)) check(match.index, match.index + match[0].length);
+
+  // Replace merged leaking ranges, then check every bare token in the text between them.
+  ranges.sort((a, b) => a[0] - b[0]);
+  let output = '';
+  let position = 0;
+  const bare = (segment: string) =>
+    segment.replace(URL_TOKEN, (token) => (leaks(token, permitted) ? MASK : token));
+  for (const [start, end] of ranges) {
+    if (end <= position) continue;
+    if (start > position) output += bare(text.slice(position, start)) + MASK;
+    else if (position === 0 && start === 0) output += MASK;
+    position = Math.max(position, end);
+  }
+  return output + bare(text.slice(position));
 }
 
 /** IDs that a response may reference: the approved boundaries and the verified chain. */
