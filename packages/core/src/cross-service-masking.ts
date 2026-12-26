@@ -72,30 +72,43 @@ export function foreignServices(adapterId: string): Service[] {
   return services;
 }
 
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  colon: ':',
+  sol: '/',
+  period: '.',
+  quot: '"',
+  apos: "'",
+  lt: '<',
+  gt: '>',
+  quest: '?',
+  equals: '=',
+  num: '#',
+};
+/** HTML decodes only these legacy names without a semicolon; '&num=1' is a query parameter. */
+const LEGACY_ENTITIES = ['amp', 'lt', 'gt', 'quot'];
+
+/**
+ * Decodes the character references a renderer would decode. Callers judge both the raw and the
+ * decoded form (see isDisallowed), so a decoding that differs from a renderer cannot hide a part.
+ */
 function decodeEntities(value: string): string {
-  return value.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);?/gi, (match, entity: string) => {
-    const lower = entity.toLowerCase();
-    let code: number | undefined;
-    if (lower.startsWith('#x')) code = Number.parseInt(lower.slice(2), 16);
-    else if (lower.startsWith('#')) code = Number.parseInt(lower.slice(1), 10);
-    else {
-      const named: Record<string, string> = {
-        amp: '&',
-        colon: ':',
-        sol: '/',
-        period: '.',
-        quot: '"',
-        apos: "'",
-        lt: '<',
-        gt: '>',
-        quest: '?',
-        equals: '=',
-        num: '#',
-      };
-      return named[lower] ?? match;
-    }
-    return Number.isSafeInteger(code) && code <= 0x10ffff ? String.fromCodePoint(code) : match;
-  });
+  return value.replace(
+    /&(#x[0-9a-f]+|#[0-9]+|[a-z]+)(;?)/gi,
+    (match, entity: string, semicolon: string) => {
+      const lower = entity.toLowerCase();
+      let code: number | undefined;
+      if (lower.startsWith('#x')) code = Number.parseInt(lower.slice(2), 16);
+      else if (lower.startsWith('#')) code = Number.parseInt(lower.slice(1), 10);
+      else if (semicolon) return NAMED_ENTITIES[lower] ?? match;
+      else {
+        // In text, HTML decodes a legacy name even when letters follow it ('&ampp=' is '&p=').
+        const legacy = LEGACY_ENTITIES.find((name) => lower.startsWith(name));
+        return legacy ? `${NAMED_ENTITIES[legacy]}${entity.slice(legacy.length)}` : match;
+      }
+      return Number.isSafeInteger(code) && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    },
+  );
 }
 
 function decodePercent(sequence: string): string {
@@ -159,9 +172,24 @@ function notionIds(url: URL): string[] | null {
   return [primary, ...(extra as string[])];
 }
 
-/** Whether a destination is a reference to a masked service that the grants do not allow. */
+/**
+ * Whether a destination is a reference to a masked service that the grants do not allow. Both the
+ * raw text and its entity-decoded form are judged, and either one being disallowed is enough, so
+ * neither an over-eager nor a missed decoding can hide a denied part of the URL.
+ */
 function isDisallowed(raw: string, services: readonly Service[], grants: CrossServiceGrants) {
   const decoded = decodeEntities(raw);
+  return (
+    isDisallowedForm(raw, services, grants) ||
+    (decoded !== raw && isDisallowedForm(decoded, services, grants))
+  );
+}
+
+function isDisallowedForm(
+  decoded: string,
+  services: readonly Service[],
+  grants: CrossServiceGrants,
+): boolean {
   const url = parseCandidate(decoded);
   const service = url ? serviceOf(url) : null;
   if (!url || !service) {
@@ -190,10 +218,18 @@ const DRIVE_MENTION = new RegExp(
 );
 const NOTION_MENTION = /(?:^|[^a-z0-9-]|\.)notion\.(?:so|com|site)\b/i;
 
+/** Characters a CommonMark backslash escape applies to. */
+const ESCAPABLE = /[!-/:-@[-`{-~]/;
+const MARKDOWN_ESCAPE = /\\[!-/:-@[-`{-~]/;
+
+/** Whether the text, as written or as a Markdown renderer shows it, names a masked service. */
 function mentionsMaskedService(value: string, services: readonly Service[]): boolean {
-  const text = safeDecode(decodeEntities(value));
-  if (services.includes('gdrive') && DRIVE_MENTION.test(text)) return true;
-  return services.includes('notion') && NOTION_MENTION.test(text);
+  const mentions = (form: string) => {
+    const text = safeDecode(decodeEntities(form));
+    if (services.includes('gdrive') && DRIVE_MENTION.test(text)) return true;
+    return services.includes('notion') && NOTION_MENTION.test(text);
+  };
+  return mentions(value) || (MARKDOWN_ESCAPE.test(value) && mentions(unescapeMarkdown(value)));
 }
 
 // Quoted attribute values may contain '>', so they are matched as a whole. A tag body stops at
@@ -209,12 +245,12 @@ const HTML_TAG = new RegExp(`<[a-z][a-z0-9-]{0,64}\\b${TAG_BODY}>`, 'gi');
 const ATTRIBUTE = /[\s/]([^\s=/>]+)\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)/g;
 /**
  * Bare URLs stop at characters that are not valid in a URL (RFC 3986), such as '|' in a Markdown
- * table, and before another scheme, so that adjacent URLs are judged separately. Unicode
- * letters, marks and digits (IRI paths and queries, such as Korean Notion slugs) are part of the
- * URL; Unicode spaces and punctuation end it.
+ * table. Unicode letters, marks and digits (IRI paths and queries, such as Korean Notion slugs)
+ * are part of the URL; Unicode spaces and punctuation end it. A scheme inside the path, query or
+ * fragment does not start a second URL: a renderer links the whole run, so it is judged as one.
  */
 const BARE_URL =
-  /(?<![A-Za-z0-9+.-])(?:[a-z][a-z0-9+.-]{0,31}:\/\/|\/\/)?(?:[^\s/?#<>"'`@[\]()|{}^\\]{1,256}@)?(?:[a-z0-9-]+\.)+[a-z]{2,}\.?(?::\d+)?(?:[/?#](?:(?![a-z][a-z0-9+.-]{0,31}:\/\/)[A-Za-z0-9\-._~:/?#@!$&'()*+,;=%\p{L}\p{M}\p{N}])*)?/giu;
+  /(?<![A-Za-z0-9+.-])(?:[a-z][a-z0-9+.-]{0,31}:\/\/|\/\/)?(?:[^\s/?#<>"'`@[\]()|{}^\\]{1,256}@)?(?:[a-z0-9-]+\.)+[a-z]{2,}\.?(?::\d+)?(?:[/?#][A-Za-z0-9\-._~:/?#@!$&'()*+,;=%\p{L}\p{M}\p{N}]*)?/giu;
 const TRAILING = /[.,;:!?)\]}*>']+$/;
 
 function maskTag(tag: string, services: readonly Service[], grants: CrossServiceGrants): boolean {
@@ -231,14 +267,22 @@ function maskTag(tag: string, services: readonly Service[], grants: CrossService
 const MAX_DESTINATION = 8192;
 const MAX_TITLE = 8192;
 const MAX_LABEL = 999;
-const LABEL_SOURCE = String.raw`(?:[^[\]\\\r\n]|\\[\s\S]|\r?\n(?![ \t]*\r?\n)){1,999}`;
+/** A line ending that does not start a blank line (a line with only quote markers is blank). */
+const LINE_BREAK = String.raw`\r?\n(?![ \t>]*(?:\r?\n|$))`;
+/** Container markers at the start of a definition line: block quotes and list items. */
+const CONTAINER = String.raw`(?:[ \t]*(?:>|[-+*](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*`;
+/** The prefix of a continuation line inside the same containers (quote markers, indentation). */
+const CONTINUATION = String.raw`${LINE_BREAK}[ \t]*(?:>[ \t]*)*`;
+const LABEL_SOURCE = String.raw`(?:[^[\]\\\r\n]|\\[\s\S]|${LINE_BREAK}){1,999}`;
 const TITLE_SOURCE = String.raw`"(?:[^"\\]|\\[\s\S]){0,8192}"|'(?:[^'\\]|\\[\s\S]){0,8192}'|\((?:[^()\\]|\\[\s\S]){0,8192}\)`;
 /**
- * A link reference definition. The destination may start on the next line, and an optional title
- * may follow on the same or the next line, but a definition never crosses a blank line.
+ * A link reference definition, also inside block quotes and list items. The destination may start
+ * on the next line, and an optional title may follow on the same or the next line, but a
+ * definition never crosses a blank line. Indentation that would make it a code block is accepted
+ * too, so such text is masked rather than missed.
  */
 const MARKDOWN_DEFINITION = new RegExp(
-  String.raw`^ {0,3}\[(${LABEL_SOURCE})\]:[ \t]*(?:\r?\n[ \t]*)?(<(?:[^<>\\\r\n]|\\.){0,8192}>|[^\s<][^\s]{0,8191})(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)(?:${TITLE_SOURCE}))?[ \t]*(?=\r?\n|$)`,
+  String.raw`^${CONTAINER}\[(${LABEL_SOURCE})\]:[ \t]*(?:${CONTINUATION})?(<(?:[^<>\\\r\n]|\\.){0,8192}>|[^\s<][^\s]{0,8191})(?:(?:[ \t]+|[ \t]*${CONTINUATION})(?:${TITLE_SOURCE}))?[ \t]*(?=\r?\n|$)`,
   'gmd',
 );
 
@@ -249,9 +293,16 @@ interface Construct {
   denied: boolean;
 }
 
-/** CommonMark reference labels match case-insensitively with collapsed whitespace. */
+/**
+ * CommonMark reference labels match case-insensitively with collapsed whitespace. Quote markers
+ * that continue a label onto the next line belong to the container, not to the label.
+ */
 function referenceKey(label: string): string {
-  return label.trim().replace(/\s+/g, ' ').toLowerCase();
+  return label
+    .replace(/\r?\n[ \t>]*/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
 }
 
 /** Removes CommonMark backslash escapes so the destination is judged as a renderer sees it. */
@@ -375,7 +426,12 @@ function markdownRegions(
   const definedKeys = new Set<string>();
   for (const match of text.matchAll(MARKDOWN_DEFINITION)) {
     const [whole, label = '', rawDestination = ''] = match;
-    const start = match.index ?? 0;
+    const lineStart = match.index ?? 0;
+    const labelStart = (match.indices?.[1]?.[0] ?? lineStart + 1) - 1;
+    // Container markers stay; plain indentation belongs to the masked definition.
+    const prefix = text.slice(lineStart, labelStart);
+    const start = /^[ \t]*$/.test(prefix) ? lineStart : labelStart;
+    const end = lineStart + whole.length;
     const destinationIndex = match.indices?.[2]?.[0] ?? start;
     const destination = rawDestination.replace(/^<([\s\S]*)>$/, '$1');
     const key = referenceKey(label);
@@ -385,11 +441,11 @@ function markdownRegions(
     if (denied) deniedKeys.add(key);
     definitions.push(
       denied
-        ? { start, end: start + whole.length, mask: true }
+        ? { start, end, mask: true }
         : { start: destinationIndex, end: destinationIndex + rawDestination.length, mask: false },
     );
     // The bracket scan skips the whole definition, whatever the decision.
-    regions.push({ start, end: start + whole.length, mask: false });
+    regions.push({ start, end, mask: false });
   }
   const skipped = regions.splice(0);
 
@@ -400,6 +456,30 @@ function markdownRegions(
   let skipIndex = 0;
   let escaped = -1;
   let exhaustedAt = -1;
+
+  // Code spans bind tighter than links, so brackets inside them are label text. Closing backtick
+  // runs are found through per-length position lists with forward-only cursors (linear time).
+  const backtickRuns = new Map<number, { at: number[]; next: number }>();
+  if (text.includes('`')) {
+    for (const run of text.matchAll(/`+/g)) {
+      const length = run[0].length;
+      const entry = backtickRuns.get(length) ?? { at: [], next: 0 };
+      entry.at.push(run.index ?? 0);
+      backtickRuns.set(length, entry);
+    }
+  }
+  /** The end of the code span opened by the backtick run at `i`, or of the literal run. */
+  const skipCode = (i: number): number => {
+    let length = 0;
+    while (text[i + length] === '`') length++;
+    const runs = backtickRuns.get(length);
+    if (runs) {
+      while (runs.next < runs.at.length && (runs.at[runs.next] ?? 0) < i + length) runs.next++;
+      const close = runs.at[runs.next];
+      if (close !== undefined) return close + length;
+    }
+    return i + length;
+  };
 
   const finish = (start: number, end: number, denied: boolean) => {
     let nestedDenied = denied;
@@ -426,6 +506,10 @@ function markdownRegions(
       i++;
       continue;
     }
+    if (c === '`') {
+      i = skipCode(i) - 1;
+      continue;
+    }
     if (c === '[') {
       openers.push({ at: i, image: i > 0 && text[i - 1] === '!' && escaped !== i - 1 });
       continue;
@@ -446,7 +530,8 @@ function markdownRegions(
         continue;
       }
     }
-    // Full [text][ref] (also with whitespace between) and collapsed [ref][] references.
+    // Full [text][ref] (also with whitespace between, as some renderers allow) and collapsed
+    // [ref][] references.
     const next = skipSpace(text, i + 1);
     if (text[next] === '[') {
       const reference = parseReferenceLabel(text, next, budget);
@@ -454,8 +539,21 @@ function markdownRegions(
       if (reference && raw) {
         const key = referenceKey(raw);
         if (definedKeys.has(key)) {
-          finish(start, reference.end, deniedKeys.has(key));
-          i = reference.end - 1;
+          let end = reference.end;
+          let denied = deniedKeys.has(key);
+          // '[x] [Plan](url)' is an inline link in CommonMark and a reference followed by text
+          // in other renderers. Judge both readings and keep the approved destination verbatim.
+          const suffix =
+            reference.label && text[end] === '(' ? parseInlineSuffix(text, end, budget) : null;
+          if (suffix) {
+            const inlineDenied = disallowed(suffix.destination);
+            if (!inlineDenied)
+              keeps.push({ start: suffix.destStart, end: suffix.destEnd, mask: false });
+            denied ||= inlineDenied;
+            end = suffix.end;
+          }
+          finish(start, end, denied);
+          i = end - 1;
           continue;
         }
       }
@@ -493,13 +591,55 @@ function markdownRegions(
   return regions;
 }
 
-function maskBareUrls(text: string, services: readonly Service[], grants: CrossServiceGrants) {
-  if (!mentionsMaskedService(text, services)) return text;
-  return text.replace(BARE_URL, (candidate: string) => {
+/** Spans [start, end) of disallowed bare URLs in `view`, without trailing punctuation. */
+function disallowedUrlSpans(
+  view: string,
+  services: readonly Service[],
+  grants: CrossServiceGrants,
+): [number, number][] {
+  const spans: [number, number][] = [];
+  for (const match of view.matchAll(BARE_URL)) {
+    const candidate = match[0];
     const trailing = TRAILING.exec(candidate)?.[0] ?? '';
     const url = candidate.slice(0, candidate.length - trailing.length);
-    return isDisallowed(url, services, grants) ? `${MASKED}${trailing}` : candidate;
-  });
+    const start = match.index ?? 0;
+    if (url && isDisallowed(url, services, grants)) spans.push([start, start + url.length]);
+  }
+  return spans;
+}
+
+/**
+ * Masks disallowed bare URLs. The text is judged as written and, when it has Markdown backslash
+ * escapes, as a renderer shows it (for example 'drive\\.google.com'); a URL disallowed in either
+ * view is masked, and overlapping spans become one MASKED.
+ */
+function maskBareUrls(text: string, services: readonly Service[], grants: CrossServiceGrants) {
+  if (!mentionsMaskedService(text, services)) return text;
+  const spans = disallowedUrlSpans(text, services, grants);
+  if (MARKDOWN_ESCAPE.test(text)) {
+    // The unescaped view, with the source index of each of its characters.
+    let plain = '';
+    const source: number[] = [];
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === '\\' && ESCAPABLE.test(text[i + 1] ?? '')) i++;
+      source.push(i);
+      plain += text[i];
+    }
+    for (const [start, end] of disallowedUrlSpans(plain, services, grants)) {
+      // Include the backslash of an escaped first character.
+      spans.push([start === 0 ? 0 : (source[start - 1] ?? 0) + 1, (source[end - 1] ?? 0) + 1]);
+    }
+    spans.sort((x, y) => x[0] - y[0]);
+  }
+  if (!spans.length) return text;
+  let result = '';
+  let position = 0;
+  for (const [start, end] of spans) {
+    if (end <= position) continue;
+    if (start >= position) result += `${text.slice(position, start)}${MASKED}`;
+    position = end;
+  }
+  return result + text.slice(position);
 }
 
 /** Masks disallowed cross-service references in one string. */
@@ -536,9 +676,23 @@ export function maskCrossServiceValue(
   if (Array.isArray(value))
     return value.map((item) => maskCrossServiceValue(item, services, grants));
   if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value).map(
+      ([key, item]) => [key, maskCrossServiceText(key, services, grants), item] as const,
+    );
+    // Unchanged keys keep their names. A masked key that collides with another key gets the
+    // first free ordinal suffix ('[masked] (2)'), so no value is silently overwritten.
+    const used = new Set(entries.filter(([key, masked]) => key === masked).map(([key]) => key));
+    const nextSuffix = new Map<string, number>();
     const result: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value)) {
-      Object.defineProperty(result, maskCrossServiceText(key, services, grants), {
+    for (const [key, masked, item] of entries) {
+      let name = masked;
+      if (key !== masked) {
+        let n = nextSuffix.get(masked) ?? 2;
+        while (used.has(name)) name = `${masked} (${n++})`;
+        nextSuffix.set(masked, n);
+        used.add(name);
+      }
+      Object.defineProperty(result, name, {
         value: maskCrossServiceValue(item, services, grants),
         enumerable: true,
         writable: true,

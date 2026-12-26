@@ -33,6 +33,21 @@ const VERBATIM_ID = /^[A-Za-z0-9_-]{10,128}$/;
 const UPSTREAM_ID_KEYS = new Set(['id', 'fileId', 'parentId', 'sharedDriveId', 'targetId']);
 const MAX_OBSERVED_IDS = 10_000;
 
+/**
+ * A JWT has dots (caught below). Without dots, an 'eyJ' prefix is a token format only when the
+ * value really is base64url-encoded JSON, such as a lone JWT header or claims segment; an ID that
+ * merely starts with 'eyJ' (for example 'eyJanuary1') is not.
+ */
+function isEncodedJson(value: string): boolean {
+  if (!/^eyJ[A-Za-z0-9_-]+$/.test(value)) return false;
+  try {
+    const decoded: unknown = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+    return decoded !== null && typeof decoded === 'object';
+  } catch {
+    return false;
+  }
+}
+
 /** Recognizable credential formats that must never be stored verbatim, even when verified. */
 function isTokenLike(value: string): boolean {
   return (
@@ -41,7 +56,7 @@ function isTokenLike(value: string): boolean {
     /^smcp_(?:at|rt|cs)_/i.test(value) ||
     /^ya29/i.test(value) ||
     /^1\/\//.test(value) ||
-    /^eyJ/.test(value) ||
+    isEncodedJson(value) ||
     value.includes('.') ||
     /^[a-f0-9]{32,}$/i.test(value)
   );

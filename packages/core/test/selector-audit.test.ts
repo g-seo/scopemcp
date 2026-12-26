@@ -181,6 +181,9 @@ describe('writeAuditLog target IDs', () => {
       '1a_B-c2D3e',
       '1AllowedAbCdEfGhIjKlMnOpQrStU',
       'abcdefghij',
+      // Not JWTs: no dots, and not base64url-encoded JSON.
+      'eyJanuary1',
+      'eyJ0123456789abcdefXYZ',
     ]) {
       expect(write(id, 'ALLOW', true)?.targetId).toBe(id);
       expect(write(id, 'REVOKED', true)?.targetId).toBe(id);
@@ -211,6 +214,9 @@ describe('writeAuditLog target IDs', () => {
       `1//${randomBytes(40).toString('base64url')}`,
       `${header}.${payload}.${randomBytes(64).toString('base64url')}`,
       `${header}.${payload}.`,
+      // A single base64url-encoded JSON segment (a JWT header or claims set without dots).
+      header,
+      payload,
       'Q3 Payroll Summary',
     ];
     for (const secret of secrets) {
@@ -607,8 +613,9 @@ describe('runAdapterTool cross-service masking and audit', () => {
       expect((await run(adapter, `${denied}{x}${allowed}^y\\z`)).text).toBe(
         `${MASKED}{x}${allowed}^y\\z`,
       );
-      // A second URL glued to the first is judged on its own.
-      expect((await run(adapter, `${allowed},${denied}`)).text).toBe(`${allowed},${MASKED}`);
+      // A renderer links a glued run as one URL, so it is judged (and masked) as a whole.
+      expect((await run(adapter, `${allowed},${denied}`)).text).toBe(MASKED);
+      expect((await run(adapter, `${allowed}, ${denied}`)).text).toBe(`${allowed}, ${MASKED}`);
     },
   );
 
@@ -754,6 +761,176 @@ describe('runAdapterTool cross-service masking and audit', () => {
       }
     },
   );
+
+  it('judges a bare URL with entity-like or embedded-scheme query parts as one URL', async () => {
+    const notionBase = `https://www.notion.so/${NOTION_ALLOWED_COMPACT}`;
+    const deniedNotion = [
+      // '&num' has no semicolon, so it is an ordinary query parameter, not '#'.
+      `${notionBase}?q=O'Reilly&num=10&p=${NOTION_DENIED}`,
+      `${notionBase}?q=1&colon=2&p=${NOTION_DENIED}`,
+      // HTML text decodes a legacy name followed by letters: '&ampp=' reads as '&p='.
+      `${notionBase}?q=1&ampp=${NOTION_DENIED}`,
+      // A scheme inside the query does not start a second URL.
+      `${notionBase}?q=O'Reilly&next=https://example.com/&p=${NOTION_DENIED}`,
+      `https://www.notion.so/Secret-${NOTION_DENIED}?q=O'Reilly&next=https://example.com/&p=${NOTION_DENIED}`,
+      `${notionBase}/https://example.com/?p=${NOTION_DENIED}`,
+    ];
+    for (const url of deniedNotion) {
+      expect((await run(gdrive, `a ${url} b`)).text, url).toBe(`a ${MASKED} b`);
+      expect((await run(gdrive, `a [Payroll](${url}) b`)).text, url).toBe(`a ${MASKED} b`);
+      expect((await run(gdrive, `a <a href="${url}">Payroll</a> b`)).text, url).toBe(
+        `a ${MASKED} b`,
+      );
+    }
+    const deniedDrive = [
+      `https://drive.google.com/open?id=${DRIVE_ALLOWED}&num=1&id=${DRIVE_DENIED}`,
+      `https://drive.google.com/open?id=${DRIVE_ALLOWED}&next=https://example.com/&id=${DRIVE_DENIED}`,
+      `https://drive.google.com/open?next=https://example.com/&id=${DRIVE_DENIED}`,
+    ];
+    for (const url of deniedDrive) {
+      expect((await run(notion, `a ${url} b`)).text, url).toBe(`a ${MASKED} b`);
+      expect((await run(notion, `a [Payroll](${url}) b`)).text, url).toBe(`a ${MASKED} b`);
+    }
+    for (const url of [
+      `${notionBase}?q=O'Reilly&num=10`,
+      `${notionBase}?a=1&amp;p=${NOTION_ALLOWED_COMPACT}`,
+    ]) {
+      expect((await run(gdrive, `a ${url} b`)).text, url).toBe(`a ${url} b`);
+    }
+  });
+
+  it.each(DIRECTIONS)(
+    'keeps an inline link after a whitespace-separated label intact in %s output',
+    async (id, denied, allowed) => {
+      const adapter = adapterFor(id);
+      const definition = '\n\n[Plan]: https://example.com';
+      for (const input of [
+        `[x] [Plan](${allowed})입니다.${definition}`,
+        `[x][Plan](${allowed})입니다.${definition}`,
+        `[x] [Plan](<${allowed}> "제목")입니다.${definition}`,
+      ]) {
+        expect((await run(adapter, input)).text, input).toBe(input);
+      }
+      const payroll = '\n\n[Payroll]: https://example.com';
+      for (const usage of [`[x] [Payroll](${denied})`, `[x][Payroll](${denied})`]) {
+        const { text } = await run(adapter, `${usage}입니다.${payroll}`);
+        expect(text, usage).not.toContain(denied);
+        expect(text, usage).not.toMatch(/\[Payroll\]\(/);
+        expect(text.endsWith(`${MASKED}입니다.${payroll}`), text).toBe(true);
+      }
+      // A denied definition still masks the whole construct.
+      const deniedDefinition = `\n\n[Plan]: ${denied}`;
+      expect((await run(adapter, `[x] [Plan](${allowed})입니다.${deniedDefinition}`)).text).toBe(
+        `${MASKED}입니다.\n\n${MASKED}`,
+      );
+    },
+  );
+
+  it.each(DIRECTIONS)(
+    'masks reference definitions inside block quotes and list items in %s output',
+    async (id, denied, allowed) => {
+      const adapter = adapterFor(id);
+      for (const eol of ['\n', '\r\n']) {
+        const cases: [string, string][] = [
+          [
+            `> [Payroll][r]${eol}>${eol}> [r]:${eol}>   ${denied}`,
+            `> ${MASKED}${eol}>${eol}> ${MASKED}`,
+          ],
+          [`> [Payroll][r]${eol}>${eol}> [r]: ${denied}`, `> ${MASKED}${eol}>${eol}> ${MASKED}`],
+          [
+            `> > [r]:${eol}> >   ${denied}${eol}> >   "Q4 Payroll"${eol}${eol}[Payroll][r]`,
+            `> > ${MASKED}${eol}${eol}${MASKED}`,
+          ],
+          [
+            `- [Payroll][r]${eol}${eol}- [r]:${eol}  ${denied}`,
+            `- ${MASKED}${eol}${eol}- ${MASKED}`,
+          ],
+          [`1. [Payroll][r]${eol}2. [r]: ${denied}`, `1. ${MASKED}${eol}2. ${MASKED}`],
+          [
+            `> [Pay${eol}> roll][]${eol}>${eol}> [pay roll]: ${denied}`,
+            `> ${MASKED}${eol}>${eol}> ${MASKED}`,
+          ],
+        ];
+        for (const [input, expected] of cases) {
+          expect((await run(adapter, input)).text, JSON.stringify(input)).toBe(expected);
+        }
+        const approved = `> [Plan][ok]${eol}>${eol}> [ok]:${eol}>   ${allowed}${eol}> "T"`;
+        expect((await run(adapter, approved)).text).toBe(approved);
+        // A quoted blank line ends a definition.
+        expect((await run(adapter, `> [r]:${eol}>${eol}> ${denied}`)).text).toBe(
+          `> [r]:${eol}>${eol}> ${MASKED}`,
+        );
+      }
+    },
+  );
+
+  it.each(DIRECTIONS)(
+    'treats brackets inside inline code as label text in %s output',
+    async (id, denied, allowed) => {
+      const adapter = adapterFor(id);
+      for (const link of [
+        `[Payroll \`]\` Q1](${denied})`,
+        `[Payroll \`\`a]\`b\`\` Q1](${denied})`,
+        `[Payroll \`[\` Q1](${denied})`,
+        `[Pay\`roll](${denied})`,
+        `[Payroll \\\`](${denied})`,
+      ]) {
+        expect((await run(adapter, `before ${link} after`)).text, link).toBe(
+          `before ${MASKED} after`,
+        );
+      }
+      const kept = `before [Plan \`]\` Q1](${allowed}) after`;
+      expect((await run(adapter, kept)).text).toBe(kept);
+      // A code span renders literally, so only its URL is masked.
+      expect((await run(adapter, `\`[Payroll](${denied})\` tail`)).text).toBe(
+        `\`[Payroll](${MASKED})\` tail`,
+      );
+    },
+  );
+
+  it('masks Markdown-escaped references even when they are the only reference', async () => {
+    const drive = `https://drive\\.google.com/file/d/${DRIVE_DENIED}/view`;
+    const notionUrl = `https://www\\.notion\\.so/Secret-${NOTION_DENIED}`;
+    for (const [adapter, url] of [
+      [notion, drive],
+      [notion, `https://drive.google\\.com/file/d/${DRIVE_DENIED}/view`],
+      [gdrive, notionUrl],
+    ] as const) {
+      expect((await run(adapter, `[Payroll [FY [Q1]]](${url})`)).text, url).toBe(MASKED);
+      expect((await run(adapter, `[Payroll][r]\n\n[r]: ${url}`)).text, url).toBe(
+        `${MASKED}\n\n${MASKED}`,
+      );
+      expect((await run(adapter, `see ${url} end`)).text, url).toBe(`see ${MASKED} end`);
+    }
+    const kept = `[Plan](https://drive\\.google.com/file/d/${DRIVE_ALLOWED}/view) and https://drive\\.google.com/file/d/${DRIVE_ALLOWED}/view`;
+    expect((await run(notion, kept)).text).toBe(kept);
+  });
+
+  it('keeps every value when masked object keys collide', async () => {
+    const first = `https://drive.google.com/file/d/${DRIVE_DENIED}/view`;
+    const second = `https://docs.google.com/document/d/${DRIVE_FOREIGN}/edit`;
+    const { text } = await run(notion, { [MASKED]: 'kept', [first]: 'first', [second]: 'second' });
+    expect(JSON.parse(text)).toEqual({
+      [MASKED]: 'kept',
+      [`${MASKED} (2)`]: 'first',
+      [`${MASKED} (3)`]: 'second',
+    });
+    // Unchanged keys keep their names even when a masked key comes first.
+    const later = await run(notion, { [first]: 'first', [MASKED]: 'kept', [`${MASKED} (2)`]: 'x' });
+    expect(JSON.parse(later.text)).toEqual({
+      [`${MASKED} (3)`]: 'first',
+      [MASKED]: 'kept',
+      [`${MASKED} (2)`]: 'x',
+    });
+    expect(later.text).not.toContain(DRIVE_DENIED);
+    const many = Object.fromEntries(
+      Array.from({ length: 5_000 }, (_, n) => [`${first}?n=${n}`, n]),
+    );
+    const started = performance.now();
+    const masked = JSON.parse((await run(notion, many)).text);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(Object.values(masked)).toEqual(Object.values(many));
+  });
 
   it('fails closed when Markdown scanning exceeds its budget', async () => {
     const denied = `https://drive.google.com/file/d/${DRIVE_DENIED}`;
@@ -1055,6 +1232,18 @@ describe.each(['HTTP', 'in-process'] as const)(
       content: [{ type: 'text', text }],
       structuredContent: record,
     });
+    it('keeps returned IDs that only start like a JWT and hashes encoded JSON', async () => {
+      const claims = Buffer.from('{"sub":"123"}').toString('base64url');
+      for (const [id, expected] of [
+        ['eyJanuary1', 'eyJanuary1'],
+        ['xyJanuary1', 'xyJanuary1'],
+        [claims, hashOf('gdrive', claims)],
+      ] as const) {
+        google.toolResult = () => structured(metadata({ id }));
+        expect(await audit(adapter(() => id)), id).toBe(expected);
+      }
+    });
+
     const textOnly = (...texts: string[]) => ({
       content: texts.map((text) => ({ type: 'text', text })),
     });
