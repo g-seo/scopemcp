@@ -18,9 +18,11 @@ import {
   adapterStatuses,
   isAdapterAvailable,
   readJson,
+  rejectBearer,
   requireHumanSession,
 } from './control-plane.js';
 import { GDRIVE, isExcludedDriveId, pinnedDriveInvoker, verifyDriveGrants } from './drive.js';
+import { allowedSummary } from './scope-approval.js';
 import { randomToken, sha256Hex } from './security.js';
 
 type ScopeAdapter = NonNullable<ReturnType<AdapterRegistry['get']>>;
@@ -29,6 +31,10 @@ const { approvalRequests, bindTickets, sessionScopeRules, workSessions } = schem
 export const BIND_TICKET_TTL_MS = 15 * 60 * 1000;
 export const BIND_TICKET_CONVERSATION_LIMIT = 10;
 export const BIND_TICKET_USER_ACTIVE_LIMIT = 50;
+
+export function bindSetupUrl(ctx: GatewayContext, token: string) {
+  return `${ctx.publicBaseUrl}/ui/bind?ticket=${encodeURIComponent(token)}`;
+}
 
 export function issueBindTicket(ctx: GatewayContext, userId: string, binding: SessionBinding) {
   return ctx.db.transaction(
@@ -65,7 +71,7 @@ export function issueBindTicket(ctx: GatewayContext, userId: string, binding: Se
         .values({ ticketHash: sha256Hex(token), userId, ...binding, usedAt: null, expiresAt })
         .run();
       return {
-        setupUrl: `${ctx.publicBaseUrl}/ui/bind?ticket=${encodeURIComponent(token)}`,
+        token,
         expiresAt,
       };
     },
@@ -386,15 +392,18 @@ export function saveFailure(c: Context, failure: SaveFailure) {
   return c.json({ error: failure.error }, failure.status);
 }
 
-export async function browseAdapterScope(
+async function queryAdapterScope(
   c: Context,
   ctx: GatewayContext,
   userId: string,
   adapterId: unknown,
-  url: unknown,
+  value: unknown,
+  mode: 'browse' | 'search',
 ) {
   const adapter = typeof adapterId === 'string' ? ctx.adapters.get(adapterId) : undefined;
-  if (!adapter) return c.json({ error: 'invalid_request' }, 400);
+  if (!adapter || (mode === 'search' && !adapter.searchScope)) {
+    return c.json({ error: 'invalid_request' }, 400);
+  }
   // An unconfigured adapter is never contacted (D11).
   if (!adapterConfigured(ctx, adapter.manifest.id)) {
     return c.json({ error: 'adapter_unavailable' }, 409);
@@ -408,13 +417,36 @@ export async function browseAdapterScope(
             userId,
             allowedActions: ['read'],
           });
-    return c.json(await adapter.browseScope(upstream, { url }));
+    if (mode === 'search' && adapter.searchScope) {
+      return c.json(await adapter.searchScope(upstream, { query: value }));
+    }
+    return c.json(await adapter.browseScope(upstream, { url: value }));
   } catch (error) {
     if (error instanceof Error && error.message === 'INVALID_SCOPE_INPUT') {
       return c.json({ error: 'invalid_request' }, 400);
     }
     return c.json({ error: 'not_found' }, 404);
   }
+}
+
+export function browseAdapterScope(
+  c: Context,
+  ctx: GatewayContext,
+  userId: string,
+  adapterId: unknown,
+  url: unknown,
+) {
+  return queryAdapterScope(c, ctx, userId, adapterId, url, 'browse');
+}
+
+export function searchAdapterScope(
+  c: Context,
+  ctx: GatewayContext,
+  userId: string,
+  adapterId: unknown,
+  query: unknown,
+) {
+  return queryAdapterScope(c, ctx, userId, adapterId, query, 'search');
 }
 
 export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
@@ -456,7 +488,16 @@ export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
     return browseAdapterScope(c, ctx, userId, adapter.manifest.id, body.url);
   });
 
-  api.post('/api/bind', requireCsrf, async (c) => {
+  api.post('/api/bind/search', rejectBearer, requireCsrf, async (c) => {
+    const { body, response } = await readJson(c);
+    if (response) return response;
+    const { userId } = c.get('humanSession');
+    const ticket = checkTicket(ctx.db, body.ticket, userId, ctx.now());
+    if (!('row' in ticket) || !ticket.row) return c.json({ error: ticket.error }, ticket.status);
+    return searchAdapterScope(c, ctx, userId, body.adapterId, body.query);
+  });
+
+  api.post('/api/bind', rejectBearer, requireCsrf, async (c) => {
     const { body, response } = await readJson(c);
     if (response) return response;
     const parsed = parseSessionRules(ctx, body);
@@ -473,7 +514,11 @@ export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
     if ('error' in prepared) return saveFailure(c, prepared);
 
     const result = ctx.db.transaction(
-      (tx): SaveFailure | { ruleCount: number; sessionId: string } => {
+      (
+        tx,
+      ):
+        | SaveFailure
+        | { ruleCount: number; sessionId: string; allowed: ReturnType<typeof allowedSummary> } => {
         const now = ctx.now();
         const ticket = checkTicket(tx, body.ticket, userId, now);
         if (!('row' in ticket) || !ticket.row) return ticket;
@@ -516,13 +561,17 @@ export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
           .get();
 
         replaceSessionRules(tx, { userId, sessionId, prepared, now, addedVia: 'initial_bind' });
-        return { ruleCount: parsed.rules.length, sessionId };
+        return {
+          ruleCount: parsed.rules.length,
+          sessionId,
+          allowed: allowedSummary(ctx, userId, sessionId),
+        };
       },
       { behavior: 'immediate' },
     );
     if (!('ruleCount' in result)) return c.json({ error: result.error }, result.status);
     ctx.sessionCaps.clear(result.sessionId);
-    return c.json({ ok: true, ruleCount: result.ruleCount });
+    return c.json({ ok: true, ruleCount: result.ruleCount, allowed: result.allowed });
   });
 
   app.route('/', api);

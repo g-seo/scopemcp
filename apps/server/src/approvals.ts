@@ -18,6 +18,7 @@ import {
   requireHumanSession,
 } from './control-plane.js';
 import { GDRIVE, verifyDriveGrants } from './drive.js';
+import { allowedSummary } from './scope-approval.js';
 import { randomToken, safeEqual } from './security.js';
 
 const { approvalRequests, sessionScopeRules, workSessions } = schema;
@@ -120,7 +121,10 @@ export function createExpansionRequest(
         reasonCode: 'EXPANSION_REQUESTED',
         latencyMs: null,
       });
-      return { requestId: id, approvalUrl: `${ctx.publicBaseUrl}/ui/approvals/${id}` };
+      return {
+        expiresAt: now + ctx.approvalTtlMs,
+        requestId: id,
+      };
     },
     { behavior: 'immediate' },
   );
@@ -200,7 +204,8 @@ export function registerApprovalRoutes(app: Hono, ctx: GatewayContext) {
   });
 
   type Decision =
-    { error: string; code: 403 | 404 | 409 | 410 | 502 } | { ok: true; status: string };
+    | { error: string; code: 403 | 404 | 409 | 410 | 502 }
+    | { ok: true; status: string; allowed?: ReturnType<typeof allowedSummary> };
 
   /**
    * Checks a decision against the current row. Called once before any live verification and
@@ -349,7 +354,17 @@ export function registerApprovalRoutes(app: Hono, ctx: GatewayContext) {
             reasonCode: approved ? 'HUMAN_APPROVED' : 'HUMAN_DENIED',
             latencyMs: null,
           });
-          return { ok: true, status };
+          return {
+            ok: true,
+            status,
+            ...(approved &&
+              rule && {
+                allowed: allowedSummary(ctx, userId, row.sessionId, {
+                  adapterId: row.adapterId,
+                  resourceId: rule.selector.resourceId,
+                }),
+              }),
+          };
         },
         { behavior: 'immediate' },
       );

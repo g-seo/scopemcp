@@ -4,12 +4,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { notionAdapter } from '../../adapter-notion/src/index.js';
 import { openDatabase } from '../src/db/node.js';
 import {
-  ACCESS_DENIED_OR_NOT_FOUND,
   collectCrossServiceGrants,
   foreignServices,
   loadVaultKeyring,
   MASKED,
   maskCrossServiceText,
+  OPAQUE_ERROR_TEXT,
   runAdapterTool,
   SessionTokenSigner,
   schema,
@@ -1074,7 +1074,7 @@ describe('runAdapterTool cross-service masking and audit', () => {
   });
 
   it('keeps errors opaque and writes one metadata-only audit row per call', async () => {
-    const opaque = { content: [{ type: 'text', text: ACCESS_DENIED_OR_NOT_FOUND }], isError: true };
+    const opaque = { content: [{ type: 'text', text: OPAQUE_ERROR_TEXT }], isError: true };
     gdrive.outcome = () => ({
       decision: 'DENY',
       reasonCode: 'OUT_OF_SCOPE',

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { schema } from '@scopemcp/core';
+import { OPAQUE_ERROR_TEXT, schema } from '@scopemcp/core';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -62,7 +62,7 @@ const SHORTCUT = '1ShOrTcUtFiLeAbCdEfGhIjKlMn';
 const MISMATCH = '1MiSmAtChFiLeAbCdEfGhIjKlMn';
 const MALFORMED = '1MaLfOrMeDfIlEaBcDeFgHiJkLm';
 const ERRORED = '1ErRoReDfIlEaBcDeFgHiJkLmNo';
-const opaque = { content: [{ type: 'text', text: 'ACCESS_DENIED_OR_NOT_FOUND' }], isError: true };
+const opaque = { content: [{ type: 'text', text: OPAQUE_ERROR_TEXT }], isError: true };
 const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
 const drive = (resourceId: string, resourceType = 'file', displayLabel?: string) => ({
@@ -778,6 +778,7 @@ describe('expansion requests and approvals', () => {
     expect(await (await decide(requestId, 'approve')).json()).toEqual({
       ok: true,
       status: 'APPROVED',
+      allowed: expect.any(Object),
     });
     expect((await callTool('gdrive_read', { id: LOOSE })).result.isError).toBe(false);
 

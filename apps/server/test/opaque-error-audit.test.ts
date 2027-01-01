@@ -1,4 +1,4 @@
-import { schema } from '@scopemcp/core';
+import { OPAQUE_ERROR_TEXT, schema } from '@scopemcp/core';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { notionUrl } from '../../../packages/adapter-notion/src/notion-format.js';
 import {
@@ -142,10 +142,14 @@ async function bind(conversation: string, id: string, type = 'page') {
   expect((await app.fetch('/api/bind', { ...request, headers })).status).toBe(200);
 }
 
-const opaque = { content: [{ type: 'text', text: 'ACCESS_DENIED_OR_NOT_FOUND' }], isError: true };
+const opaque = { content: [{ type: 'text', text: OPAQUE_ERROR_TEXT }], isError: true };
 
 it('normalizes upstream errors, invalid requests and failed live proofs to the same opaque result', async () => {
   await bind(A, rootA);
+  const denied = await call('notion_fetch', A, { id: childB });
+  const absent = await call('notion_fetch', A, { id: missing });
+  expect(denied.text).toBe(absent.text);
+  expect(denied.result.content[0].text).toContain('scope_request_expansion');
   for (const args of [
     { id: childB },
     { id: missing },

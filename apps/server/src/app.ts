@@ -2,6 +2,7 @@ import type { AdapterRegistry, Database } from '@scopemcp/core';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { APPROVAL_CARD_RESOURCE } from './approval-card.js';
 import { APPROVAL_TTL_MS, registerApprovalRoutes } from './approvals.js';
 import { registerBindRoutes } from './bind.js';
 import { registerControlPlane } from './control-plane.js';
@@ -76,7 +77,8 @@ export function createApp({
   if (!Number.isSafeInteger(transportSessionLimitPerUser) || transportSessionLimitPerUser < 1) {
     throw new Error('transportSessionLimitPerUser must be a positive safe integer');
   }
-  validateExtensions(mcpTools, uiResources, [
+  const builtInResources = [APPROVAL_CARD_RESOURCE, ...uiResources];
+  validateExtensions(mcpTools, builtInResources, [
     ...RESERVED_TOOL_NAMES,
     ...adapters
       .ids()
@@ -92,7 +94,7 @@ export function createApp({
     sessionCaps,
     upstream,
     mcpTools,
-    uiResources,
+    uiResources: builtInResources,
     notionMcpUrl,
     setupCode,
     transportSessionLimitPerUser,

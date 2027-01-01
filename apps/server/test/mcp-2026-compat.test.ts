@@ -1,4 +1,4 @@
-import { schema } from '@scopemcp/core';
+import { OPAQUE_ERROR_TEXT, schema } from '@scopemcp/core';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -7,6 +7,7 @@ import {
   scopeRule,
 } from '../../../packages/adapter-notion/test/support/notion-workspace.js';
 import { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
+import { APPROVAL_CARD_RESOURCE, APPROVAL_CARD_URI } from '../src/approval-card.js';
 import type { McpToolHandler } from '../src/mcp-extensions.js';
 import {
   BASE,
@@ -33,7 +34,11 @@ const CAPABILITIES = { tools: { listChanged: false } };
 const DISCOVER_RESULT = {
   ...COMPLETE,
   supportedVersions: ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'],
-  capabilities: CAPABILITIES,
+  capabilities: {
+    ...CAPABILITIES,
+    resources: { listChanged: false },
+    extensions: { 'io.modelcontextprotocol/ui': {} },
+  },
   ...CACHE,
 };
 const PROFILE = '/mcp/p/exam-prep';
@@ -50,7 +55,7 @@ const MANAGE_URL = `${BASE}/ui/sessions`;
 const [rootA, childA, rootB, childB] = [fixtureId(1), fixtureId(2), fixtureId(3), fixtureId(4)];
 const alphaBody = 'Private alpha body';
 const betaBody = 'Private beta body';
-const opaque = { content: [{ type: 'text', text: 'ACCESS_DENIED_OR_NOT_FOUND' }], isError: true };
+const opaque = { content: [{ type: 'text', text: OPAQUE_ERROR_TEXT }], isError: true };
 const HEADER_MISMATCH = { code: -32020, message: 'Header mismatch' };
 const b64 = (value: string) => `=?base64?${Buffer.from(value, 'utf8').toString('base64')}?=`;
 
@@ -280,7 +285,11 @@ describe('AC-2 stateless 2026-07-28 tools', () => {
       expect(discover.headers.get('Mcp-Session-Id')).toBeNull();
       const listed = await list(token, mode);
       expect(listed.result.resultType).toBe('complete');
-      expect(listed.result.tools.map(({ name }: { name: string }) => name)).toEqual(NOTION_TOOLS);
+      expect(listed.result.tools.map(({ name }: { name: string }) => name)).toEqual([
+        ...NOTION_TOOLS.slice(0, 3),
+        'scope_setup_status',
+        ...NOTION_TOOLS.slice(3),
+      ]);
       const status = await tool(
         token,
         'scope_status',
@@ -312,7 +321,7 @@ describe('AC-2 stateless 2026-07-28 tools', () => {
     }
   });
 
-  it('lists the exact legacy tools array with the 2026-07-28 envelope', async () => {
+  it('adds the approval card and app-only tool to the 2026-07-28 list', async () => {
     const tokens = { '/mcp': (await bearer()).token, [PROFILE]: (await bearer(PROFILE)).token };
     for (const connected of [false, true]) {
       if (connected) connectNotion();
@@ -337,11 +346,30 @@ describe('AC-2 stateless 2026-07-28 tools', () => {
         }
         expect(await list(token, 'legacy', path)).toStrictEqual(legacy);
         for (const mode of ['meta', 'header'] as const) {
-          expect(await list(token, mode, path)).toStrictEqual({
-            jsonrpc: '2.0',
-            id: 1,
-            result: { tools, ...CACHE, ...COMPLETE },
-          });
+          const modern = await list(token, mode, path);
+          expect(modern.result).toMatchObject({ ...CACHE, ...COMPLETE });
+          expectMcpSchema('ListToolsResult', modern.result);
+          const ui = { resourceUri: APPROVAL_CARD_URI };
+          const expected = tools.map((entry) =>
+            ['scope_setup', 'scope_request_expansion'].includes(entry.name)
+              ? { ...entry, _meta: { ui } }
+              : entry,
+          );
+          if (connected) {
+            const statusTool = modern.result.tools[3];
+            expect(statusTool).toMatchObject({
+              name: 'scope_setup_status',
+              annotations: { readOnlyHint: true },
+              _meta: { ui: { ...ui, visibility: ['app'] } },
+            });
+            expect(statusTool.inputSchema.required).toEqual(['ticket']);
+            expect(statusTool.inputSchema.properties).toHaveProperty('ticket');
+            if (path === '/mcp')
+              expect(statusTool.inputSchema.properties).toHaveProperty('session_token');
+            else expect(statusTool.inputSchema.properties).not.toHaveProperty('session_token');
+            expected.splice(3, 0, statusTool);
+          }
+          expect(modern.result.tools).toStrictEqual(expected);
         }
         // The same bearer still gets the legacy shape afterwards.
         expect(await list(token, 'none', path)).toStrictEqual(legacy);
@@ -936,6 +964,14 @@ describe('registered MCP extensions', () => {
           expect(listed.status).toBe(200);
           expect(listed.body.result).toStrictEqual({
             resources: [
+              {
+                uri: APPROVAL_CARD_URI,
+                name: APPROVAL_CARD_RESOURCE.name,
+                title: APPROVAL_CARD_RESOURCE.title,
+                description: APPROVAL_CARD_RESOURCE.description,
+                _meta: APPROVAL_CARD_RESOURCE._meta,
+                mimeType,
+              },
               {
                 uri: card.uri,
                 name: card.name,

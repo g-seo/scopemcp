@@ -1,4 +1,4 @@
-import { schema } from '@scopemcp/core';
+import { OPAQUE_ERROR_TEXT, schema } from '@scopemcp/core';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -330,7 +330,7 @@ it('isolates ChatGPT conversation scopes and denies ambiguous calls before side 
       expect(allowed.text).toContain(`Private ${marker} body`);
       const denied = await call(conversation, 'notion_fetch', { id: otherChild });
       expect(denied.result).toEqual({
-        content: [{ type: 'text', text: 'ACCESS_DENIED_OR_NOT_FOUND' }],
+        content: [{ type: 'text', text: OPAQUE_ERROR_TEXT }],
         isError: true,
       });
       const search = await call(conversation, 'notion_search', { query });

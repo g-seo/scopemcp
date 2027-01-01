@@ -297,7 +297,11 @@ it('upgrades includeDescendants from false to true in place', async () => {
   if (!existing) throw new Error('Expected an approved rule');
   await expectAlreadyAllowed(target, false);
   const response = await approveSelector(await requestSelector(A, true), 200);
-  expect(await response.json()).toEqual({ ok: true, status: 'APPROVED' });
+  expect(await response.json()).toEqual({
+    ok: true,
+    status: 'APPROVED',
+    allowed: expect.any(Object),
+  });
   expect(scopeRows()).toHaveLength(2);
   expect(scopeRows().find(({ id }) => id === existing.id)).toEqual({
     ...existing,

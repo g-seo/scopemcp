@@ -22,8 +22,11 @@ import {
 } from './upstream-transport.js';
 
 export const ACCESS_DENIED_OR_NOT_FOUND = 'ACCESS_DENIED_OR_NOT_FOUND';
+export const SCOPE_EXPANSION_HINT =
+  'If the user wants this conversation to read it, call scope_request_expansion to ask the user for approval.';
+export const OPAQUE_ERROR_TEXT = `${ACCESS_DENIED_OR_NOT_FOUND}: ${SCOPE_EXPANSION_HINT}`;
 export const OPAQUE_ERROR = {
-  content: [{ type: 'text', text: ACCESS_DENIED_OR_NOT_FOUND }],
+  content: [{ type: 'text', text: OPAQUE_ERROR_TEXT }],
   isError: true,
 } as const;
 

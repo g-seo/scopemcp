@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadVaultKeyring, schema, type VaultKeyring } from '@scopemcp/core';
+import { loadVaultKeyring, OPAQUE_ERROR_TEXT, schema, type VaultKeyring } from '@scopemcp/core';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
@@ -210,7 +210,7 @@ async function expectScope(
   expect(JSON.stringify(result)).toContain(marker);
   expect(await fetch(denied)).toEqual({
     isError: true,
-    content: [{ type: 'text', text: 'ACCESS_DENIED_OR_NOT_FOUND' }],
+    content: [{ type: 'text', text: OPAQUE_ERROR_TEXT }],
   });
 }
 

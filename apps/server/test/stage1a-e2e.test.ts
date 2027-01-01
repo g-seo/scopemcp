@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { schema } from '@scopemcp/core';
+import { OPAQUE_ERROR_TEXT, schema } from '@scopemcp/core';
 import { eq } from 'drizzle-orm';
 import { expect, it } from 'vitest';
 import {
@@ -33,7 +33,7 @@ const rootB = fixtureId(3);
 const childB = fixtureId(4);
 const rootC = fixtureId(5);
 const rootD = fixtureId(6);
-const opaque = { content: [{ type: 'text', text: 'ACCESS_DENIED_OR_NOT_FOUND' }], isError: true };
+const opaque = { content: [{ type: 'text', text: OPAQUE_ERROR_TEXT }], isError: true };
 const documents = [
   { id: rootA, title: 'Root alpha canary' },
   {
@@ -144,7 +144,11 @@ it('isolates two conversations through scope setup, expansion, revocation, re-bi
     expect(rules(a.id)).toHaveLength(1);
     const approved = await app.fetch(`${expansion.path}/approve`, human(admin, { body: decision }));
     expect(approved.status).toBe(200);
-    expect(await approved.json()).toEqual({ ok: true, status: 'APPROVED' });
+    expect(await approved.json()).toEqual({
+      ok: true,
+      status: 'APPROVED',
+      allowed: expect.any(Object),
+    });
     expect(request(expansion.id)?.status).toBe('APPROVED');
     expect(
       (await app.fetch(`${expansion.path}/approve`, human(admin, { body: decision }))).status,

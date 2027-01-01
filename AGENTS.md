@@ -83,3 +83,13 @@ Never enable `PRAGMA foreign_keys = ON` before running Drizzle migrations, and a
   `PRAGMA foreign_key_check` only after `migrate()`. Any migration that alters a referenced
   parent table must be covered by a real-upgrade test starting from earlier migrations with
   seeded child rows.
+
+### 7. Only the ScopeMCP web page approves scopes and expansions (#43)
+
+- In-chat UI, elicitation responses (including accept), and app-only tools such as
+  `scope_setup_status` never approve or change a scope. Form-mode elicitation is never
+  used for approval.
+- Only an authenticated ScopeMCP web request from the ticket's signed-in owner (cookie
+  plus CSRF, plus the approval `csrfNonce` for expansions) saves a scope or decides an expansion.
+- The status ticket travels only in result `_meta`, is distinct from the bind ticket and
+  approval request ID, and returns the same opaque expired result for every mismatch.

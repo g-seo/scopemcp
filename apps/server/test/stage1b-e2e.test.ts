@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadVaultKeyring, schema, type VaultKeyring } from '@scopemcp/core';
+import { loadVaultKeyring, OPAQUE_ERROR_TEXT, schema, type VaultKeyring } from '@scopemcp/core';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
@@ -63,7 +63,7 @@ const documents = [
   { id: rootC, title: 'Expansion gamma canary', body: 'Private gamma body' },
   { id: rootD, title: 'Expansion delta canary', body: 'Private delta body' },
 ];
-const opaque = { isError: true, content: [{ type: 'text', text: 'ACCESS_DENIED_OR_NOT_FOUND' }] };
+const opaque = { isError: true, content: [{ type: 'text', text: OPAQUE_ERROR_TEXT }] };
 const firstKey = Buffer.alloc(32, 1).toString('base64');
 const secondKey = Buffer.alloc(32, 2).toString('base64');
 
@@ -269,7 +269,11 @@ async function exerciseScopes({ a, b, aId, bId, bearer }: ScopePair & { bearer: 
   expect(await a('notion_fetch', { id: rootC })).toEqual(opaque);
   const approved = await post(`${expansion.path}/approve`, expansion.body);
   expect(approved.status).toBe(200);
-  expect(await approved.json()).toEqual({ ok: true, status: 'APPROVED' });
+  expect(await approved.json()).toEqual({
+    ok: true,
+    status: 'APPROVED',
+    allowed: expect.any(Object),
+  });
   expectDocument(await a('notion_fetch', { id: rootC }), 'Private gamma body');
   expect(await b('notion_fetch', { id: rootC })).toEqual(opaque);
 

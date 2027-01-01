@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   accountKeyHash,
   loadVaultKeyring,
+  OPAQUE_ERROR_TEXT,
   SessionResolver,
   schema,
   type VaultKeyring,
@@ -61,7 +62,7 @@ const CONVERSATION = 'v1.gdrive-oauth-conversation';
 const OTHER_CONVERSATION = 'v1.gdrive-other-user';
 const SUBJECT = 'google-subject-admin';
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
-const opaque = { content: [{ type: 'text', text: 'ACCESS_DENIED_OR_NOT_FOUND' }], isError: true };
+const opaque = { content: [{ type: 'text', text: OPAQUE_ERROR_TEXT }], isError: true };
 const driveRule = (resourceId: string, resourceType: string, displayLabel?: string) => ({
   adapterId: 'gdrive',
   selector: { resourceId, resourceType, includeDescendants: resourceType === 'folder' },
