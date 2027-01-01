@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { setTimeout } from 'node:timers/promises';
 
+export const MOCK_NOTION_PERSON_ID = '12abcd33-7190-4a91-89a1-cb362ce722f7';
+
 type Tokens = {
   access_token: string;
   refresh_token: string;
@@ -18,6 +20,7 @@ export async function startMockNotionUpstream({ http = true } = {}) {
     codeExchange: 0,
     refresh: 0,
     toolCalls: 0,
+    getSelf: 0,
     revoke: 0,
   };
   const clients = new Map<string, string>();
@@ -35,6 +38,8 @@ export async function startMockNotionUpstream({ http = true } = {}) {
     },
     counts,
     toolCallTokens,
+    self: { id: MOCK_NOTION_PERSON_ID, type: 'person', name: 'Test Person' } as unknown,
+    selfFailure: null as 'http_500' | 'is_error' | 'unknown_tool' | null,
     toolResult: null as null | ((name: string, args: unknown) => unknown),
     refreshFailure: null as null | 'invalid_grant' | 'server_error',
     refreshDelayMs: 0,
@@ -222,6 +227,31 @@ export async function startMockNotionUpstream({ http = true } = {}) {
         return new Response(null, { status: 202 });
       }
       if (method !== 'tools/call' || !session.initialized) return send(400, {});
+      if (params.name === 'notion-get-self') {
+        counts.getSelf++;
+        if (mock.selfFailure === 'http_500') return send(500, {});
+        if (mock.selfFailure === 'unknown_tool') {
+          return send(200, {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: 'Unknown tool' },
+          });
+        }
+        const content = [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              workspace: { id: 'workspace', name: 'Test Workspace' },
+              user: mock.self,
+            }),
+          },
+        ];
+        return send(200, {
+          jsonrpc: '2.0',
+          id,
+          result: { content, isError: mock.selfFailure === 'is_error' },
+        });
+      }
       counts.toolCalls++;
       toolCallTokens.push(accessToken);
       const content = [
