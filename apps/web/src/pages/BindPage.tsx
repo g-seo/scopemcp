@@ -1,6 +1,18 @@
 import { useEffect, useState } from 'react';
-import { type AdapterStatus, api, isAdapterAvailable, saveErrorMessage } from '../api.js';
-import { ScopePicker, type ScopeRuleInput, type ScopeTree } from '../components/ScopePicker.js';
+import {
+  type AdapterStatus,
+  type AllowedSummary,
+  api,
+  isAdapterAvailable,
+  saveErrorMessage,
+} from '../api.js';
+import { AllowedItems } from '../components/AllowedItems.js';
+import {
+  type ScopeNode,
+  ScopePicker,
+  type ScopeRuleInput,
+  type ScopeTree,
+} from '../components/ScopePicker.js';
 
 const NEW_LINK = 'This link cannot be used. Request a new setup link in Claude or ChatGPT.';
 
@@ -11,6 +23,7 @@ export function BindPage() {
   const ticket = new URLSearchParams(window.location.search).get('ticket') ?? '';
   const [loaded, setLoaded] = useState<Loaded>();
   const [state, setState] = useState<'loading' | 'ready' | 'invalid' | 'saved'>('loading');
+  const [allowed, setAllowed] = useState<AllowedSummary>();
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -18,6 +31,7 @@ export function BindPage() {
     let current = true;
     setLoaded(undefined);
     setState('loading');
+    setAllowed(undefined);
     setError('');
     async function load() {
       const session = await api<{ csrfToken: string }>('/api/session');
@@ -77,17 +91,43 @@ export function BindPage() {
     return null;
   }
 
+  async function search(adapterId: string, query: string) {
+    if (!loaded) return null;
+    setError('');
+    try {
+      const { status, data } = await api<{ results: ScopeNode[]; error?: string }>(
+        '/api/bind/search',
+        {
+          method: 'POST',
+          body: { ticket: loaded.ticket, adapterId, query },
+          csrfToken: loaded.csrfToken,
+        },
+      );
+      if (status === 410 || data.error === 'invalid_ticket') setState('invalid');
+      else if (status === 200) return data.results;
+      else setError('Cannot search this service. Check your access and try again.');
+    } catch {
+      setError('Cannot reach the server.');
+    }
+    return null;
+  }
+
   async function save(rules: ScopeRuleInput[]) {
     if (!loaded) return;
     setError('');
     try {
-      const { status, data } = await api<{ error?: string }>('/api/bind', {
-        method: 'POST',
-        body: { ticket: loaded.ticket, rules },
-        csrfToken: loaded.csrfToken,
-      });
-      if (status === 200) setState('saved');
-      else if (status === 404 || status === 410) setState('invalid');
+      const { status, data } = await api<{ error?: string; allowed?: AllowedSummary }>(
+        '/api/bind',
+        {
+          method: 'POST',
+          body: { ticket: loaded.ticket, rules },
+          csrfToken: loaded.csrfToken,
+        },
+      );
+      if (status === 200) {
+        setAllowed(data.allowed);
+        setState('saved');
+      } else if (status === 404 || status === 410) setState('invalid');
       else setError(saveErrorMessage(data.error));
     } catch {
       setError('Cannot reach the server.');
@@ -103,7 +143,10 @@ export function BindPage() {
       {state === 'loading' && !error && <p role="status">Checking</p>}
       {state === 'invalid' && <p role="alert">{NEW_LINK}</p>}
       {state === 'saved' && (
-        <p role="status">Scope saved. Return to your Claude or ChatGPT conversation.</p>
+        <>
+          <p role="status">Scope saved. Return to your Claude or ChatGPT conversation.</p>
+          {allowed && <AllowedItems allowed={allowed} adapters={loaded?.adapters} />}
+        </>
       )}
       {state === 'ready' && loaded && (
         <>
@@ -117,6 +160,7 @@ export function BindPage() {
             adapters={loaded.adapters}
             initialRules={loaded.existingRules}
             browse={browse}
+            search={search}
             onSave={save}
             saveLabel="Save scope"
           />

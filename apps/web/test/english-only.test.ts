@@ -11,7 +11,8 @@ const webFiles = readdirSync(join(root, webSource), { recursive: true, withFileT
   .filter((entry) => entry.isFile())
   .map((entry) => relative(root, join(entry.parentPath, entry.name)))
   .sort();
-const files = [index, ...webFiles, oauth, notionSignIn];
+const approvalCard = 'apps/server/src/approval-card.ts';
+const files = [index, ...webFiles, oauth, notionSignIn, approvalCard];
 const hangul =
   /[\u1100-\u11FF\u3130-\u318F\uA960-\uA97F\uAC00-\uD7AF\uD7B0-\uD7FF\uFFA0-\uFFDC\p{Script=Hangul}]/u;
 
@@ -45,7 +46,8 @@ it.each(files)('%s contains no Hangul and declares only English', (file) => {
     ([, doubleQuoted, singleQuoted, unquoted]) => doubleQuoted ?? singleQuoted ?? unquoted,
   );
   for (const language of languages) expect(language).toBe('en');
-  if (file === index || file === notionSignIn) expect(languages).toEqual(['en']);
+  if (file === index || file === notionSignIn || file === approvalCard)
+    expect(languages).toEqual(['en']);
   if (file === oauth) expect(languages).toEqual(['en', 'en']);
 });
 
