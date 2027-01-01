@@ -461,9 +461,9 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
       event.outcome = 'login_required';
       const login = `/ui/login?next=${encodeURIComponent(url.pathname + url.search)}`;
       return c.html(
-        html`<!doctype html><html lang="ko"><meta charset="utf-8">
-        <title>ScopeMCP 로그인</title><main><h1>ScopeMCP</h1>
-        <p>연결을 승인하려면 로그인하세요.</p><a href="${login}">로그인</a></main></html>`,
+        html`<!doctype html><html lang="en"><meta charset="utf-8">
+        <title>Sign in to ScopeMCP</title><main><h1>ScopeMCP</h1>
+        <p>Sign in to approve the connection.</p><a href="${login}">Sign in</a></main></html>`,
         401,
       );
     }
@@ -480,14 +480,14 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
       csrf_token: session.csrfSecret,
     };
     event.outcome = 'consent_shown';
-    return c.html(html`<!doctype html><html lang="ko"><meta charset="utf-8">
-      <title>ScopeMCP 연결 승인</title><main><h1>ScopeMCP 연결 승인</h1>
-      <p><strong>${result.client.clientName}</strong>에서 연결을 요청했습니다.</p>
-      <p>연결 후 돌아갈 주소는 <strong>${new URL(result.redirectUri).host}</strong>입니다.</p>
+    return c.html(html`<!doctype html><html lang="en"><meta charset="utf-8">
+      <title>Approve ScopeMCP connection</title><main><h1>Approve ScopeMCP connection</h1>
+      <p><strong>${result.client.clientName}</strong> is requesting a connection to ScopeMCP.</p>
+      <p>After you approve, you return to <strong>${new URL(result.redirectUri).host}</strong>.</p>
       <form method="post" action="/authorize/approve">
         ${Object.entries(fields).map(([name, value]) => html`<input type="hidden" name="${name}" value="${value}">`)}
-        <button name="action" value="approve">승인</button>
-        <button name="action" value="deny">거부</button>
+        <button name="action" value="approve">Approve</button>
+        <button name="action" value="deny">Deny</button>
       </form></main></html>`);
   }
 

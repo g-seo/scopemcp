@@ -25,10 +25,10 @@ export function LoginPage() {
         body: { email: fields.get('email'), password: fields.get('password') },
       });
       if (status === 200) window.location.assign(nextPath());
-      else if (status === 429) setError('로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.');
-      else setError('이메일 또는 비밀번호를 확인해 주세요.');
+      else if (status === 429) setError('Too many sign-in attempts. Try again later.');
+      else setError('Check your email and password.');
     } catch {
-      setError('서버에 연결할 수 없습니다.');
+      setError('Cannot reach the server.');
     } finally {
       setBusy(false);
     }
@@ -36,18 +36,18 @@ export function LoginPage() {
 
   return (
     <main>
-      <h1>ScopeMCP 로그인</h1>
+      <h1>Sign in to ScopeMCP</h1>
       {error && <p role="alert">{error}</p>}
       <form onSubmit={submit}>
         <p>
           <label>
-            이메일{' '}
+            Email{' '}
             <input name="email" type="email" autoComplete="username" maxLength={254} required />
           </label>
         </p>
         <p>
           <label>
-            비밀번호{' '}
+            Password{' '}
             <input
               name="password"
               type="password"
@@ -58,7 +58,7 @@ export function LoginPage() {
           </label>
         </p>
         <button type="submit" disabled={busy}>
-          로그인
+          Sign in
         </button>
       </form>
     </main>

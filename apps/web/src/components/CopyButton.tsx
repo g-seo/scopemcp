@@ -7,9 +7,9 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
     try {
       if (!navigator.clipboard) throw new Error('Clipboard unavailable');
       await navigator.clipboard.writeText(value);
-      setMessage('복사했습니다.');
+      setMessage('Copied.');
     } catch {
-      setMessage('복사하지 못했습니다. 직접 선택해 복사하세요.');
+      setMessage('Could not copy. Select the text and copy it manually.');
     }
   }
 

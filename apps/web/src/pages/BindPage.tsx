@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { type AdapterStatus, api, isAdapterAvailable, saveErrorMessage } from '../api.js';
 import { ScopePicker, type ScopeRuleInput, type ScopeTree } from '../components/ScopePicker.js';
 
-const NEW_LINK = '이 링크를 사용할 수 없습니다. Claude 또는 ChatGPT에서 새 설정 링크를 요청하세요.';
+const NEW_LINK = 'This link cannot be used. Request a new setup link in Claude or ChatGPT.';
 
 type BindInfo = { adapters: AdapterStatus[]; existingRules: ScopeRuleInput[] };
 type Loaded = BindInfo & { ticket: string; csrfToken: string };
@@ -44,7 +44,7 @@ export function BindPage() {
       setState('ready');
     }
     load().catch(() => {
-      if (current) setError('설정 정보를 불러올 수 없습니다. 페이지를 새로고침해 주세요.');
+      if (current) setError('Cannot load setup information. Refresh the page.');
     });
     return () => {
       current = false;
@@ -67,12 +67,12 @@ export function BindPage() {
       } else {
         setError(
           adapterId === 'gdrive'
-            ? 'Google Drive 항목을 불러올 수 없습니다. 주소와 접근 권한을 확인하세요.'
-            : 'Notion 문서를 불러올 수 없습니다. 주소와 접근 권한을 확인하세요.',
+            ? 'Cannot load Google Drive items. Check the URL and your access.'
+            : 'Cannot load Notion pages. Check the URL and your access.',
         );
       }
     } catch {
-      setError('서버에 연결할 수 없습니다.');
+      setError('Cannot reach the server.');
     }
     return null;
   }
@@ -90,26 +90,26 @@ export function BindPage() {
       else if (status === 404 || status === 410) setState('invalid');
       else setError(saveErrorMessage(data.error));
     } catch {
-      setError('서버에 연결할 수 없습니다.');
+      setError('Cannot reach the server.');
     }
   }
 
   const anyAvailable = loaded?.adapters.some(isAdapterAvailable) ?? false;
   return (
     <main>
-      <h1>이 대화에서 읽을 범위</h1>
-      <p>Notion과 Google Drive 범위를 함께 고르고 한 번에 저장하세요.</p>
+      <h1>Scope for this conversation</h1>
+      <p>Select Notion and Google Drive scopes together and save them at once.</p>
       {error && <p role="alert">{error}</p>}
-      {state === 'loading' && !error && <p role="status">확인 중</p>}
+      {state === 'loading' && !error && <p role="status">Checking</p>}
       {state === 'invalid' && <p role="alert">{NEW_LINK}</p>}
       {state === 'saved' && (
-        <p role="status">문서 범위를 저장했습니다. Claude 또는 ChatGPT 대화로 돌아가세요.</p>
+        <p role="status">Scope saved. Return to your Claude or ChatGPT conversation.</p>
       )}
       {state === 'ready' && loaded && (
         <>
           {!anyAvailable && (
             <p>
-              <a href="/ui/">대시보드에서 Notion이나 Google Drive를 먼저 연결하세요.</a>
+              <a href="/ui/">Connect Notion or Google Drive in the dashboard first.</a>
             </p>
           )}
           <ScopePicker
@@ -118,7 +118,7 @@ export function BindPage() {
             initialRules={loaded.existingRules}
             browse={browse}
             onSave={save}
-            saveLabel="범위 저장"
+            saveLabel="Save scope"
           />
         </>
       )}

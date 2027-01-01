@@ -15,20 +15,20 @@ type ApprovalDetail = Approval & {
 };
 
 const statusLabels = {
-  PENDING: '승인 대기 중',
-  APPROVED: '승인했습니다.',
-  DENIED: '거부했습니다.',
-  EXPIRED: '요청이 만료되었습니다.',
+  PENDING: 'Pending approval',
+  APPROVED: 'Approved.',
+  DENIED: 'Denied.',
+  EXPIRED: 'The request expired.',
 };
 
 const errors: Record<number, string> = {
-  403: '이 요청을 처리할 권한이 없습니다. 페이지를 새로고침해 주세요.',
-  404: '승인 요청을 찾을 수 없습니다.',
-  409: '이미 처리되었거나 대화가 비활성 상태입니다.',
-  410: '요청이 만료되었습니다.',
+  403: 'You do not have permission to handle this request. Refresh the page.',
+  404: 'Approval request not found.',
+  409: 'This request was already handled, or the conversation is inactive.',
+  410: 'The request expired.',
 };
 const RESOURCE_UNVERIFIED =
-  'Google Drive에서 대상 항목을 확인할 수 없어 승인하지 못했습니다. 휴지통에 있거나 바로가기이거나 접근할 수 없는 항목일 수 있습니다. 요청은 아직 대기 중입니다.';
+  'The target item could not be verified in Google Drive, so the request was not approved. It may be in the trash, a shortcut, or inaccessible. The request is still pending.';
 
 export function ApprovalsPage({ id }: { id?: string }) {
   const [csrfToken, setCsrfToken] = useState('');
@@ -46,14 +46,14 @@ export function ApprovalsPage({ id }: { id?: string }) {
       if (id) {
         const { status, data } = await api<ApprovalDetail>(path);
         if (status === 200) setApproval(data);
-        else setError(errors[status] ?? '승인 요청을 불러올 수 없습니다.');
+        else setError(errors[status] ?? 'Cannot load approval requests.');
       } else {
         const { status, data } = await api<{ approvals: Approval[] }>(path);
         if (status === 200) setApprovals(data.approvals);
-        else setError('승인 요청을 불러올 수 없습니다.');
+        else setError('Cannot load approval requests.');
       }
     }
-    load().catch(() => setError('서버에 연결할 수 없습니다.'));
+    load().catch(() => setError('Cannot reach the server.'));
   }, [id, path]);
 
   async function decide(action: 'approve' | 'deny') {
@@ -75,12 +75,12 @@ export function ApprovalsPage({ id }: { id?: string }) {
         setError(
           status === 409 && data?.error === 'resource_unverified'
             ? RESOURCE_UNVERIFIED
-            : (errors[status] ?? '승인 요청을 처리할 수 없습니다.'),
+            : (errors[status] ?? 'Cannot handle the approval request.'),
         );
         if (status === 410) setApproval({ ...approval, status: 'EXPIRED', csrfNonce: undefined });
       }
     } catch {
-      setError('서버에 연결할 수 없습니다.');
+      setError('Cannot reach the server.');
     } finally {
       setBusy(false);
     }
@@ -89,11 +89,11 @@ export function ApprovalsPage({ id }: { id?: string }) {
   return (
     <main>
       <p>
-        <a href={id ? '/ui/approvals' : '/ui/'}>{id ? '승인 요청 목록' : '대시보드'}</a>
+        <a href={id ? '/ui/approvals' : '/ui/'}>{id ? 'Approval requests' : 'Dashboard'}</a>
       </p>
-      <h1>범위 확장 승인 요청</h1>
+      <h1>Scope expansion requests</h1>
       {error && <p role="alert">{error}</p>}
-      {!error && !approval && !approvals && <p role="status">불러오는 중</p>}
+      {!error && !approval && !approvals && <p role="status">Loading</p>}
       {approvals &&
         (approvals.length ? (
           <ul>
@@ -106,21 +106,21 @@ export function ApprovalsPage({ id }: { id?: string }) {
             ))}
           </ul>
         ) : (
-          <p>대기 중인 승인 요청이 없습니다.</p>
+          <p>No pending approval requests.</p>
         ))}
       {approval && (
         <>
           <dl>
-            <dt>대상 문서</dt>
+            <dt>Target page</dt>
             <dd>
               {approval.adapterId} · {approval.selector.resourceType} ·{' '}
               <code>{approval.selector.resourceId}</code>
             </dd>
-            <dt>하위 문서 포함</dt>
-            <dd>{approval.selector.includeDescendants ? '예' : '아니요'}</dd>
-            <dt>요청 이유</dt>
+            <dt>Include subpages</dt>
+            <dd>{approval.selector.includeDescendants ? 'Yes' : 'No'}</dd>
+            <dt>Reason</dt>
             <dd>{approval.reason}</dd>
-            <dt>대상 대화</dt>
+            <dt>Target conversation</dt>
             <dd>
               {approval.session.label} · <code>{approval.session.id}</code>
             </dd>
@@ -135,10 +135,10 @@ export function ApprovalsPage({ id }: { id?: string }) {
           {approval.csrfNonce && (
             <>
               <button type="button" disabled={busy} onClick={() => decide('approve')}>
-                승인
+                Approve
               </button>{' '}
               <button type="button" disabled={busy} onClick={() => decide('deny')}>
-                거부
+                Deny
               </button>
             </>
           )}

@@ -9,42 +9,42 @@ const sessionsPage = fileURLToPath(
   new URL('../../web/src/pages/SessionsPage.tsx', import.meta.url),
 );
 const SLUG_TAKEN =
-  '이미 사용 중인 슬러그입니다. 철회된 프로파일이라면 아래 목록에서 범위 편집으로 다시 활성화하세요.';
+  'This slug is already in use. If the profile was revoked, reactivate it with Edit scope in the list below.';
 const REVOKED_PROFILE_HINT =
-  '철회된 프로파일입니다. 같은 슬러그는 새로 만들 수 없으며, 범위 편집에서 문서를 다시 저장하면 활성화됩니다.';
+  'This profile was revoked. You cannot create a new profile with the same slug. Save its scope again in Edit scope to reactivate it.';
 const required = [
   SLUG_TAKEN,
   REVOKED_PROFILE_HINT,
-  'Claude와 ChatGPT 설정에서 Notion 내장 커넥터를 끄세요. 내장 커넥터는 ScopeMCP 범위를 거치지 않습니다.',
-  'Claude와 ChatGPT의 통합 검색을 끄세요. 통합 검색은 연결된 서비스 전체를 검색할 수 있습니다.',
-  'Claude와 ChatGPT의 교차 채팅 메모리를 끄세요. 다른 대화의 내용이 이 대화로 넘어올 수 있습니다.',
-  'ScopeMCP 사용자 지정 커넥터만 사용하세요.',
-  'Claude 또는 ChatGPT의 사용자 지정 커넥터에 이 주소를 입력하세요.',
-  '이 링크를 사용할 수 없습니다. Claude 또는 ChatGPT에서 새 설정 링크를 요청하세요.',
-  '문서 범위를 저장했습니다. Claude 또는 ChatGPT 대화로 돌아가세요.',
-  'Claude 대화',
-  'ChatGPT 대화',
-  '프로파일 URL',
-  '서명 세션 코드',
-  '프로파일 URL 만들기',
+  'Turn off the built-in Notion connector in Claude and ChatGPT settings. Built-in connectors bypass ScopeMCP scopes.',
+  'Turn off unified search in Claude and ChatGPT. Unified search can search every connected service.',
+  'Turn off cross-chat memory in Claude and ChatGPT. Content from other conversations can carry over into this conversation.',
+  'Use only the ScopeMCP custom connector.',
+  'Enter this URL as a custom connector in Claude or ChatGPT.',
+  'This link cannot be used. Request a new setup link in Claude or ChatGPT.',
+  'Scope saved. Return to your Claude or ChatGPT conversation.',
+  'Claude conversation',
+  'ChatGPT conversation',
+  'Profile URL',
+  'Signed session code',
+  'Create Profile URL',
   '/mcp/p/',
-  'URL 복사',
-  '서명 세션 만들기',
-  '세션 코드 보기',
-  '세션 코드 복사',
-  '클라이언트 연결 초기화',
-  '범위 편집',
-  '세션 전체 철회',
+  'Copy URL',
+  'Create signed session',
+  'Show session code',
+  'Copy session code',
+  'Reset client binding',
+  'Edit scope',
+  'Revoke entire session',
   '/api/profiles',
   '/api/signed-sessions',
   '/reset-client',
   '/api/sessions/browse',
 ];
 const forbidden = [
-  'Claude에서 새 설정 링크를 요청하세요',
-  'Claude 대화로 돌아가세요',
-  'Claude의 사용자 지정 커넥터',
-  'Claude 설정에서 Notion',
+  'Request a new setup link in Claude.',
+  'Return to your Claude conversation',
+  'custom connector in Claude.',
+  'connector in Claude settings',
 ];
 let bundle: string;
 
@@ -67,6 +67,10 @@ it.each(required)('includes %s in the built UI', (value) => {
 
 it.each(forbidden)('omits obsolete copy %s from the built UI', (value) => {
   expect(bundle).not.toContain(value);
+});
+
+it('contains no Hangul in the built UI', () => {
+  expect(bundle).not.toMatch(/[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7AF]/);
 });
 
 it('serves the built UI and JavaScript through the gateway', async () => {

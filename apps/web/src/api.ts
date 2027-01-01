@@ -59,14 +59,14 @@ export function serviceName(adapterId: string, adapters: readonly AdapterStatus[
 export function saveErrorMessage(error: string | undefined): string {
   switch (error) {
     case 'resource_unverified':
-      return 'Google Drive에서 확인할 수 없는 항목이 있습니다. 휴지통에 있거나 바로가기이거나 접근할 수 없는 항목은 고를 수 없습니다. 선택을 확인하고 다시 저장하세요.';
+      return 'Some Google Drive items cannot be verified. Items in the trash, shortcuts, and items you cannot access cannot be selected. Check your selection and save again.';
     case 'adapter_unavailable':
-      return '서비스 연결 상태가 바뀌어 새 범위를 추가할 수 없습니다. 대시보드에서 연결 상태를 확인하세요.';
+      return 'A service connection changed, so new scopes cannot be added. Check the service connections in the dashboard.';
     case 'upstream_unavailable':
-      return 'Google Drive에 연결할 수 없습니다. 잠시 후 다시 저장하세요.';
+      return 'Cannot reach Google Drive. Save again in a moment.';
     case 'scope_changed':
-      return '그 사이 다른 곳에서 범위가 바뀌었습니다. 페이지를 새로고침한 뒤 다시 저장하세요.';
+      return 'The scope was changed elsewhere in the meantime. Refresh the page and save again.';
     default:
-      return '저장할 수 없습니다. 다시 시도하세요.';
+      return 'Cannot save. Try again.';
   }
 }
