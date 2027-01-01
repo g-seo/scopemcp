@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openDatabase } from '../src/db/node.js';
 import {
   GOOGLE_OAUTH,
   loadVaultKeyring,
-  openDatabase,
   schema,
   TokenVault,
   UpstreamAccessError,

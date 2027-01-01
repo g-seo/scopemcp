@@ -10,6 +10,11 @@
       "@scopemcp/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./node": {
+      "@scopemcp/source": "./src/db/node.ts",
+      "types": "./dist/db/node.d.ts",
+      "default": "./dist/db/node.js"
     }
   },
   "files": [

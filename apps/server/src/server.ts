@@ -1,15 +1,11 @@
 import { serve } from '@hono/node-server';
 import { gdriveAdapter } from '@scopemcp/adapter-gdrive';
 import { notionAdapter } from '@scopemcp/adapter-notion';
-import {
-  AdapterRegistry,
-  type Database,
-  loadVaultKeyring,
-  openDatabase,
-  type VaultKeyring,
-} from '@scopemcp/core';
+import { AdapterRegistry, loadVaultKeyring, type VaultKeyring } from '@scopemcp/core';
+import { type NodeDatabase, openDatabase } from '@scopemcp/core/node';
 import { createApp } from './app.js';
 import type { Config } from './config.js';
+import { nodeUi } from './node-ui.js';
 import type { ProtocolLogger } from './protocol-debug.js';
 import { createUpstreamServices } from './upstream.js';
 
@@ -33,10 +29,10 @@ export async function startServer(
     vaultKeyring?: VaultKeyring;
     protocolLogger?: ProtocolLogger;
   } = {},
-): Promise<{ url: string; db: Database; close(): Promise<void> }> {
+): Promise<{ url: string; db: NodeDatabase; close(): Promise<void> }> {
   const db = openDatabase(config.databasePath);
   try {
-    const { google, ...appConfig } = config;
+    const { google, webDist, ...appConfig } = config;
     const upstream = createUpstreamServices({
       db,
       now,
@@ -45,7 +41,15 @@ export async function startServer(
       vaultKeyring:
         vaultKeyring ?? loadVaultKeyring({ databasePath: config.databasePath, env: process.env }),
     });
-    const app = createApp({ ...appConfig, db, adapters, now, upstream, protocolLogger });
+    const app = createApp({
+      ...appConfig,
+      registerUi: nodeUi(webDist),
+      db,
+      adapters,
+      now,
+      upstream,
+      protocolLogger,
+    });
     return await new Promise((resolve, reject) => {
       const server = serve(
         { fetch: app.fetch, hostname: config.host, port: config.port },

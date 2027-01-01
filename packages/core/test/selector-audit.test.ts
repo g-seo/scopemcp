@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { AdapterToolOutcome, ScopeAdapter, ScopeRule } from '@scopemcp/adapter-sdk';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { notionAdapter } from '../../adapter-notion/src/index.js';
+import { openDatabase } from '../src/db/node.js';
 import {
   ACCESS_DENIED_OR_NOT_FOUND,
   collectCrossServiceGrants,
@@ -9,7 +10,6 @@ import {
   loadVaultKeyring,
   MASKED,
   maskCrossServiceText,
-  openDatabase,
   runAdapterTool,
   SessionTokenSigner,
   schema,

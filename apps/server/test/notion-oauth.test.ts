@@ -1,13 +1,7 @@
 import { gdriveAdapter } from '@scopemcp/adapter-gdrive';
 import { notionAdapter } from '@scopemcp/adapter-notion';
-import {
-  AdapterRegistry,
-  type Database,
-  loadVaultKeyring,
-  openDatabase,
-  schema,
-  UpstreamOAuthStateError,
-} from '@scopemcp/core';
+import { AdapterRegistry, loadVaultKeyring, schema, UpstreamOAuthStateError } from '@scopemcp/core';
+import { type NodeDatabase, openDatabase } from '@scopemcp/core/node';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type MockNotionUpstream,
@@ -31,7 +25,7 @@ import {
 
 describe.each(['HTTP', 'in-process'] as const)('Notion OAuth connection (%s)', (mode) => {
   let mock: MockNotionUpstream;
-  let db: Database;
+  let db: NodeDatabase;
   let closeGateway: (() => void | Promise<void>) | undefined;
   let fetch: Fetcher;
   let admin: Awaited<ReturnType<typeof setupAdmin>>;
@@ -307,7 +301,7 @@ describe.each(['HTTP', 'in-process'] as const)('Notion OAuth connection (%s)', (
 
 describe('Notion disconnect upstream revocation (in-process)', () => {
   let mock: MockNotionUpstream;
-  let db: Database;
+  let db: NodeDatabase;
   let fetch: Fetcher;
   let admin: Awaited<ReturnType<typeof setupAdmin>>;
   let now: number;
@@ -338,7 +332,6 @@ describe('Notion disconnect upstream revocation (in-process)', () => {
         db,
         publicBaseUrl: BASE,
         adapters: new AdapterRegistry([notionAdapter, gdriveAdapter]),
-        webDist: '.',
         now: clock,
         notionMcpUrl: mock.mcpUrl,
         upstream,

@@ -1,10 +1,10 @@
 import { assertValidManifest, type ScopeAdapter } from '@scopemcp/adapter-sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { notionAdapter } from '../../adapter-notion/src/index.js';
+import { openDatabase } from '../src/db/node.js';
 import {
   createScopedUpstreamInvoker,
   loadVaultKeyring,
-  openDatabase,
   schema,
   TokenVault,
   UpstreamTransport,

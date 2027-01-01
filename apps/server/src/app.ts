@@ -1,4 +1,3 @@
-import { serveStatic } from '@hono/node-server/serve-static';
 import type { AdapterRegistry, Database } from '@scopemcp/core';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -9,49 +8,16 @@ import { registerControlPlane } from './control-plane.js';
 import { registerMcp } from './mcp.js';
 import { registerOAuth } from './oauth.js';
 import { type ProtocolLogger, resolveProtocolLogger } from './protocol-debug.js';
+import { createSessionCaps, type SessionCapsStore } from './session-caps.js';
 import { registerFallbackSessionRoutes } from './session-fallbacks.js';
 import { registerSessionRoutes } from './sessions.js';
 import { registerUpstreamRoutes, type UpstreamServices } from './upstream.js';
 
-export interface SessionCapsStore {
-  forSession(sessionId: string): {
-    has(ref: string): Promise<boolean>;
-    grant(ref: string): Promise<void>;
-  };
-  has(sessionId: string, ref: string): boolean;
-  clear(sessionId: string): void;
-}
-
-export function createSessionCaps(): SessionCapsStore {
-  const caps = new Map<string, Set<string>>();
-  return {
-    forSession(sessionId) {
-      const refs = caps.get(sessionId) ?? new Set<string>();
-      caps.set(sessionId, refs);
-      return {
-        async has(ref) {
-          return refs.has(ref);
-        },
-        async grant(ref) {
-          // A tool call started before clear() cannot restore revoked grants.
-          if (caps.get(sessionId) === refs) refs.add(ref);
-        },
-      };
-    },
-    has(sessionId, ref) {
-      return caps.get(sessionId)?.has(ref) ?? false;
-    },
-    clear(sessionId) {
-      caps.get(sessionId)?.clear();
-      caps.delete(sessionId);
-    },
-  };
-}
+export { createSessionCaps, type SessionCapsStore } from './session-caps.js';
 
 export interface AppDependencies {
   db: Database;
-  /** Absolute path of the built web UI. */
-  webDist: string;
+  registerUi?: (app: Hono) => void;
   publicBaseUrl: string;
   adapters: AdapterRegistry;
   now?: () => number;
@@ -73,7 +39,7 @@ export interface AppDependencies {
 export const TRANSPORT_SESSION_LIMIT_PER_USER = 1_000;
 
 export type GatewayContext = Required<
-  Omit<AppDependencies, 'webDist' | 'notionMcpUrl' | 'debugProtocol' | 'protocolLogger'>
+  Omit<AppDependencies, 'registerUi' | 'notionMcpUrl' | 'debugProtocol' | 'protocolLogger'>
 > & {
   mcpResource: string;
   notionMcpUrl?: string;
@@ -83,12 +49,12 @@ export type GatewayContext = Required<
 
 export function createApp({
   db,
-  webDist,
+  registerUi,
   publicBaseUrl,
   adapters,
   now = Date.now,
   approvalTtlMs = APPROVAL_TTL_MS,
-  sessionCaps = createSessionCaps(),
+  sessionCaps = createSessionCaps(db),
   upstream,
   notionMcpUrl,
   transportSessionLimitPerUser = TRANSPORT_SESSION_LIMIT_PER_USER,
@@ -150,11 +116,7 @@ export function createApp({
 
   app.get('/', (c) => c.redirect('/ui/'));
 
-  // Only /ui falls back to index.html. Unknown MCP, OAuth and API paths must stay 404.
-  const stripPrefix = (path: string) => path.replace(/^\/ui/, '');
-  app.get('/ui/*', serveStatic({ root: webDist, rewriteRequestPath: stripPrefix }));
-  app.get('/ui/assets/*', (c) => c.notFound());
-  app.get('/ui/*', serveStatic({ root: webDist, path: 'index.html' }));
+  registerUi?.(app);
 
   app.notFound((c) => c.json({ error: 'not_found' }, 404));
 

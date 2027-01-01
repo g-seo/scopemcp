@@ -15,6 +15,7 @@ import {
   type UpstreamCredentials,
   VaultDecryptionError,
 } from './vault.js';
+import { claimUpstreamOauthState } from './write-guards.js';
 
 /** Google's fixed OAuth 2.0 and OpenID Connect endpoints. Never taken from a token or metadata. */
 export const GOOGLE_OAUTH = Object.freeze({
@@ -415,7 +416,10 @@ export class UpstreamConnector {
         ? accountKeyHash(await this.verifyGoogleIdToken(data.id_token, pending.client.clientId))
         : undefined;
       return this.db.transaction((tx) => {
-        if (!tx.delete(states).where(claimed).run().changes || row.expiresAt <= this.now()) {
+        if (
+          !claimUpstreamOauthState(tx, { userId, adapterId, stateHash: claim }) ||
+          row.expiresAt <= this.now()
+        ) {
           throw new UpstreamOAuthStateError();
         }
         let previous: UpstreamCredentials | null = null;

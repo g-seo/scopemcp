@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { schema } from '@scopemcp/core';
 import { eq } from 'drizzle-orm';
 import { expect, it } from 'vitest';
@@ -362,5 +365,67 @@ it('clears only the affected conversation capabilities on rule revoke, re-bind a
   } finally {
     app.db.$client.close();
     await mock.close();
+  }
+});
+
+it('preserves capability grants and clears across SQLite reopen', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'scopemcp-caps-'));
+  const refA = 'notion-file-block://alpha-restart-canary';
+  const refB = 'notion-file-block://beta-restart-canary';
+  const workspace = createNotionWorkspace([
+    { id: childA, type: 'page', title: 'A', body: refA },
+    { id: childB, type: 'page', title: 'B', body: refB },
+  ]);
+  const mock = await startMockNotionUpstream({ http: false });
+  mock.toolResult = (name, args) =>
+    workspace.toolResult(name, (args ?? {}) as Record<string, unknown>);
+  const open = () =>
+    makeApp({ dbPath: join(dir, 'caps.db'), notionMcpUrl: mock.mcpUrl, fetch: mock.fetch });
+  let app = open();
+  const restart = () => {
+    app.db.$client.close();
+    app = open();
+  };
+
+  try {
+    const admin = await setupAdmin(app.fetch);
+    seedNotion(app, mock, Date.now());
+    const {
+      tokens: { access_token: token },
+    } = await obtainTokens(app.fetch, admin);
+    for (const [conversation, id] of [
+      [A, childA],
+      [B, childB],
+    ] as const) {
+      await bindConversation(app.fetch, token, admin, conversation, scopeRule(id, false).selector);
+      const { result } = await conversationCall(app.fetch, token, conversation, 'notion_fetch', {
+        id,
+      });
+      expect(result.isError).toBe(false);
+    }
+    const rows = app.db.select().from(schema.workSessions).all();
+    const a = rows.find(({ externalKey }) => externalKey === A);
+    const b = rows.find(({ externalKey }) => externalKey === B);
+    if (!a || !b) throw new Error('Expected both conversations');
+    const rules = schema.sessionScopeRules;
+    const rule = app.db.select().from(rules).where(eq(rules.sessionId, a.id)).get();
+    if (!rule) throw new Error('Expected a rule for conversation A');
+    const expectCaps = (hasA: boolean) => {
+      expect(app.sessionCaps.has(a.id, refA)).toBe(hasA);
+      expect(app.sessionCaps.has(b.id, refB)).toBe(true);
+    };
+    restart();
+    expectCaps(true);
+    const oldCaps = app.sessionCaps.forSession(a.id);
+    const response = await app.fetch(`/api/sessions/${a.id}/rules/${rule.id}/revoke`, human(admin));
+    expect(response.status).toBe(200);
+    await oldCaps.grant(refA);
+    expectCaps(false);
+    restart();
+    expectCaps(false);
+  } finally {
+    app.db.$client.close();
+    await mock.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

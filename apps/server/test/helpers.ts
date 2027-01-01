@@ -1,17 +1,13 @@
 import { gdriveAdapter } from '@scopemcp/adapter-gdrive';
 import { notionAdapter } from '@scopemcp/adapter-notion';
-import {
-  AdapterRegistry,
-  loadVaultKeyring,
-  openDatabase,
-  schema,
-  type VaultKeyring,
-} from '@scopemcp/core';
+import { AdapterRegistry, loadVaultKeyring, schema, type VaultKeyring } from '@scopemcp/core';
+import { openDatabase } from '@scopemcp/core/node';
 import type { Hono } from 'hono';
 import { expect } from 'vitest';
 import type { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
 import { createApp, createSessionCaps } from '../src/app.js';
 import type { GoogleConfig } from '../src/config.js';
+import { nodeUi } from '../src/node-ui.js';
 import type { ProtocolLogger } from '../src/protocol-debug.js';
 import { hashPassword, pkceChallengeS256, randomToken } from '../src/security.js';
 import { createUpstreamServices } from '../src/upstream.js';
@@ -68,12 +64,12 @@ export function makeApp({
     google,
     revocationTimeoutMs,
   });
-  const sessionCaps = createSessionCaps();
+  const sessionCaps = createSessionCaps(db);
   const app = createApp({
     db,
     publicBaseUrl,
     adapters: new AdapterRegistry([notionAdapter, gdriveAdapter]),
-    webDist,
+    registerUi: nodeUi(webDist),
     now: clock,
     approvalTtlMs,
     notionMcpUrl,

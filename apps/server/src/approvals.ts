@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   type Database,
+  decidePendingApproval,
   isPlainObject,
   schema,
   type UpstreamAccountPin,
@@ -314,12 +315,8 @@ export function registerApprovalRoutes(app: Hono, ctx: GatewayContext) {
             matchingRuleIds = same.map(({ id }) => id);
           }
           const status = approved ? 'APPROVED' : 'DENIED';
-          const decided = tx
-            .update(approvalRequests)
-            .set({ status, decidedAt: now })
-            .where(pending)
-            .run();
-          if (decided.changes !== 1) return { error: 'approval_closed', code: 409 };
+          if (!decidePendingApproval(tx, { id, status, now }))
+            return { error: 'approval_closed', code: 409 };
           if (approved && rule && matchingRuleIds.length) {
             tx.update(sessionScopeRules)
               .set({ selector: rule.selector })

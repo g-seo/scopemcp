@@ -1,15 +1,17 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AdapterRegistry, type Database, loadVaultKeyring, openDatabase } from '@scopemcp/core';
+import { AdapterRegistry, loadVaultKeyring } from '@scopemcp/core';
+import { type NodeDatabase, openDatabase } from '@scopemcp/core/node';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
+import { nodeUi } from '../src/node-ui.js';
 import { createUpstreamServices } from '../src/upstream.js';
 import { BASE } from './helpers.js';
 
 describe('createApp', () => {
   let dir: string;
-  let db: Database;
+  let db: NodeDatabase;
   let app: ReturnType<typeof createApp>;
 
   beforeEach(() => {
@@ -26,7 +28,7 @@ describe('createApp', () => {
     });
     app = createApp({
       db,
-      webDist,
+      registerUi: nodeUi(webDist),
       publicBaseUrl: BASE,
       adapters: new AdapterRegistry(),
       upstream,
@@ -44,7 +46,7 @@ describe('createApp', () => {
       expect(() =>
         createApp({
           db,
-          webDist: dir,
+          registerUi: nodeUi(dir),
           publicBaseUrl: BASE,
           adapters: new AdapterRegistry(),
           upstream: createUpstreamServices({

@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { isProfileSlug, schema, writeAuditLog } from '@scopemcp/core';
+import {
+  insertWorkSessionIfAbsent,
+  isProfileSlug,
+  resetSignedSessionClient,
+  schema,
+  writeAuditLog,
+} from '@scopemcp/core';
 import { and, eq } from 'drizzle-orm';
 import { type Context, Hono } from 'hono';
 import type { GatewayContext } from './app.js';
@@ -63,9 +69,8 @@ export function registerFallbackSessionRoutes(app: Hono, ctx: GatewayContext) {
         const stale = checkPreparedSave(tx, userId, undefined, prepared);
         if (stale) return stale;
         const ts = now();
-        const result = tx
-          .insert(workSessions)
-          .values({
+        if (
+          !insertWorkSessionIfAbsent(tx, {
             id,
             userId,
             label,
@@ -75,11 +80,8 @@ export function registerFallbackSessionRoutes(app: Hono, ctx: GatewayContext) {
             createdAt: ts,
             updatedAt: ts,
           })
-          .onConflictDoNothing({
-            target: [workSessions.userId, workSessions.bindingKind, workSessions.externalKey],
-          })
-          .run();
-        if (!result.changes) return { status: 409, error: 'slug_taken' } as const;
+        )
+          return { status: 409, error: 'slug_taken' } as const;
         replaceSessionRules(tx, {
           userId,
           sessionId: id,
@@ -163,12 +165,7 @@ export function registerFallbackSessionRoutes(app: Hono, ctx: GatewayContext) {
     const reset = db.transaction(
       (tx) => {
         const ts = now();
-        const result = tx
-          .update(workSessions)
-          .set({ externalKey: id, updatedAt: ts })
-          .where(ownedSignedSession(userId, id))
-          .run();
-        if (result.changes !== 1) return false;
+        if (!resetSignedSessionClient(tx, { userId, id, ts })) return false;
         writeAuditLog(tx, {
           ts,
           userId,

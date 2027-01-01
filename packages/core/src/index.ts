@@ -8,7 +8,7 @@ export {
   maskCrossServiceValue,
   normalizeNotionId,
 } from './cross-service-masking.js';
-export { type Database, openDatabase } from './db/client.js';
+export type { Database } from './db/client.js';
 export * as schema from './db/schema.js';
 export { isPlainObject, validateSelector } from './selector.js';
 export {
@@ -63,3 +63,5 @@ export {
   type VaultKeyring,
   vaultKeyFilePath,
 } from './vault.js';
+
+export * from './write-guards.js';

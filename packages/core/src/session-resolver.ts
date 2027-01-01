@@ -97,8 +97,9 @@ export class SessionResolver {
           eq(workSessions.status, 'active'),
         ),
       )
-      .run();
-    return result.changes === 1;
+      .returning({ id: workSessions.id })
+      .all();
+    return result.length === 1;
   }
 
   private withRules({

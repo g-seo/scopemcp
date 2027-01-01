@@ -12,9 +12,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { openDatabase } from '../src/db/node.js';
 import {
   loadVaultKeyring,
-  openDatabase,
   schema,
   TokenVault,
   type UpstreamCredentials,

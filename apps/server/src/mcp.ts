@@ -31,6 +31,7 @@ import {
   type ProtocolEvent,
 } from './protocol-debug.js';
 import { sha256Hex } from './security.js';
+import { createTransportSessionStore } from './transport-sessions.js';
 
 const LEGACY_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const MCP_2026_VERSION = '2026-07-28';
@@ -169,21 +170,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
       const rules = session?.rules.filter((rule) => available.has(rule.adapterId)) ?? [];
       return { statuses, session, rules };
     });
-  // userId -> (clientId NUL sha256(Mcp-Session-Id)) -> signed session ID, in insertion order.
-  // Each user's records are capped independently so one user cannot evict another's.
-  const transportSessions = new Map<string, Map<string, string>>();
-  const recordTransport = (userId: string, key: string, sessionId: string) => {
-    let entries = transportSessions.get(userId);
-    if (!entries) {
-      entries = new Map();
-      transportSessions.set(userId, entries);
-    }
-    entries.set(key, sessionId);
-    if (entries.size > ctx.transportSessionLimitPerUser) {
-      const oldest = entries.keys().next().value;
-      if (oldest !== undefined) entries.delete(oldest);
-    }
-  };
+  const transportSessions = createTransportSessionStore(ctx.db, ctx.transportSessionLimitPerUser);
   const manageUrl = `${ctx.publicBaseUrl}/ui/sessions`;
   const resolutionMessages = {
     AMBIGUOUS_SESSION_META:
@@ -228,8 +215,10 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
       return { error: 'INVALID_SESSION_TOKEN', sessionId: null } as const;
     }
 
-    const transportKey = transportId ? `${clientId}\0${sha256Hex(transportId)}` : null;
-    const previous = transportKey ? transportSessions.get(userId)?.get(transportKey) : undefined;
+    const transportHash = transportId ? sha256Hex(transportId) : null;
+    const previous = transportHash
+      ? transportSessions.get(userId, clientId, transportHash)
+      : undefined;
     if (previous !== undefined && previous !== sessionId) return hopping(sessionId);
     // Unknown tools are still checked for hopping above, but must not claim a client or
     // record a transport, so a mistyped tool name cannot change later binding decisions.
@@ -240,8 +229,8 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         return hopping(sessionId);
       }
     }
-    if (mutate && transportKey && previous === undefined) {
-      recordTransport(userId, transportKey, sessionId);
+    if (mutate && transportHash && previous === undefined) {
+      transportSessions.record(userId, clientId, transportHash, sessionId);
     }
     return { session, binding: null };
   }
