@@ -13,6 +13,7 @@
     "packages/*/test",
     "packages/*/*.config.ts",
     "apps/server/test",
+    "apps/web/test",
     "apps/worker/test",
     "apps/worker/vitest.config.ts",
     "vitest.config.ts"
