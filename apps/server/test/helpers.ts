@@ -7,6 +7,7 @@ import { expect } from 'vitest';
 import type { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
 import { createApp, createSessionCaps } from '../src/app.js';
 import type { GoogleConfig } from '../src/config.js';
+import type { McpToolHandler, UiResource } from '../src/mcp-extensions.js';
 import { nodeUi } from '../src/node-ui.js';
 import type { ProtocolLogger } from '../src/protocol-debug.js';
 import { hashPassword, pkceChallengeS256, randomToken } from '../src/security.js';
@@ -38,6 +39,8 @@ export function makeApp({
   transportSessionLimitPerUser,
   debugProtocol,
   protocolLogger,
+  mcpTools,
+  uiResources,
   google,
   revocationTimeoutMs,
 }: {
@@ -54,6 +57,8 @@ export function makeApp({
   transportSessionLimitPerUser?: number;
   debugProtocol?: boolean;
   protocolLogger?: ProtocolLogger;
+  mcpTools?: readonly McpToolHandler[];
+  uiResources?: readonly UiResource[];
 } = {}) {
   const db = openDatabase(dbPath);
   const upstream = createUpstreamServices({
@@ -78,6 +83,8 @@ export function makeApp({
     transportSessionLimitPerUser,
     debugProtocol,
     protocolLogger,
+    mcpTools,
+    uiResources,
   });
   return { db, fetch: appFetcher(app), upstream, sessionCaps };
 }

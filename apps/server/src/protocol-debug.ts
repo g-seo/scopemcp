@@ -13,8 +13,7 @@ export type ResourceClass = '/mcp' | '/mcp/p/:slug' | null;
 export type McpEndpoint = '/mcp' | '/mcp/p/:slug';
 export type AuthMethodClass = 'none' | 'client_secret_post' | 'client_secret_basic' | 'unknown';
 export type GrantTypeClass = 'authorization_code' | 'refresh_token' | 'unknown' | null;
-export type RpcMethodClass =
-  'server/discover' | 'initialize' | 'ping' | 'tools/list' | 'tools/call' | 'unknown' | null;
+export type RpcMethodClass = (typeof RPC_METHODS)[number] | 'unknown' | null;
 const HOST_SESSION_META_KEYS = [ANTHROPIC_SESSION_META_KEY, OPENAI_SESSION_META_KEY] as const;
 // Recognized by presence only. Their values are never logged.
 const KNOWN_META_KEYS = [
@@ -80,6 +79,8 @@ export type ProtocolEvent =
       toolName?: string;
       protocolVersion?: string;
       sessionTokenPresent?: boolean;
+      inputResponsesPresent?: boolean;
+      requestStatePresent?: boolean;
       metaPresent: boolean;
       knownMetaKeys: KnownMetaKey[];
       unknownMetaKeyCount: number;
@@ -113,7 +114,15 @@ export function hashPrefix(raw: string): string {
   return sha256Hex(raw).slice(0, 12);
 }
 
-const RPC_METHODS = ['server/discover', 'initialize', 'ping', 'tools/list', 'tools/call'] as const;
+const RPC_METHODS = [
+  'server/discover',
+  'initialize',
+  'ping',
+  'tools/list',
+  'tools/call',
+  'resources/list',
+  'resources/read',
+] as const;
 
 export function classifyRpcMethod(method: unknown): RpcMethodClass {
   if (typeof method !== 'string') return null;
@@ -186,5 +195,13 @@ export function metaSummary(params: unknown) {
     knownMetaKeys,
     unknownMetaKeyCount: Object.keys(meta).length - knownMetaKeys.length,
     hostSessionKeyHashes,
+  };
+}
+
+export function mrtrSummary(params: unknown) {
+  const object = isPlainObject(params) ? params : {};
+  return {
+    inputResponsesPresent: Object.hasOwn(object, 'inputResponses'),
+    requestStatePresent: Object.hasOwn(object, 'requestState'),
   };
 }

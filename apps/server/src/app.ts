@@ -5,7 +5,8 @@ import { cors } from 'hono/cors';
 import { APPROVAL_TTL_MS, registerApprovalRoutes } from './approvals.js';
 import { registerBindRoutes } from './bind.js';
 import { registerControlPlane } from './control-plane.js';
-import { registerMcp } from './mcp.js';
+import { RESERVED_TOOL_NAMES, registerMcp } from './mcp.js';
+import { type McpToolHandler, type UiResource, validateExtensions } from './mcp-extensions.js';
 import { registerOAuth } from './oauth.js';
 import { type ProtocolLogger, resolveProtocolLogger } from './protocol-debug.js';
 import { createSessionCaps, type SessionCapsStore } from './session-caps.js';
@@ -24,6 +25,8 @@ export interface AppDependencies {
   approvalTtlMs?: number;
   sessionCaps?: SessionCapsStore;
   upstream: UpstreamServices;
+  mcpTools?: readonly McpToolHandler[];
+  uiResources?: readonly UiResource[];
   notionMcpUrl?: string;
   /**
    * Maximum signed-session transport records kept per user, shared across all of that
@@ -56,6 +59,8 @@ export function createApp({
   approvalTtlMs = APPROVAL_TTL_MS,
   sessionCaps = createSessionCaps(db),
   upstream,
+  mcpTools = [],
+  uiResources = [],
   notionMcpUrl,
   transportSessionLimitPerUser = TRANSPORT_SESSION_LIMIT_PER_USER,
   debugProtocol = false,
@@ -64,6 +69,12 @@ export function createApp({
   if (!Number.isSafeInteger(transportSessionLimitPerUser) || transportSessionLimitPerUser < 1) {
     throw new Error('transportSessionLimitPerUser must be a positive safe integer');
   }
+  validateExtensions(mcpTools, uiResources, [
+    ...RESERVED_TOOL_NAMES,
+    ...adapters
+      .ids()
+      .flatMap((id) => adapters.get(id)?.manifest.exposedTools.map(({ name }) => name) ?? []),
+  ]);
   const ctx: GatewayContext = {
     db,
     publicBaseUrl,
@@ -73,6 +84,8 @@ export function createApp({
     approvalTtlMs,
     sessionCaps,
     upstream,
+    mcpTools,
+    uiResources,
     notionMcpUrl,
     transportSessionLimitPerUser,
     protocolLog: resolveProtocolLogger(debugProtocol, protocolLogger),

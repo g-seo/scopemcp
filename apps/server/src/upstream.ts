@@ -1,6 +1,7 @@
 import {
   type ConnectorTransaction,
   type Database,
+  RequestStateSealer,
   SessionTokenSigner,
   schema,
   TokenVault,
@@ -19,6 +20,7 @@ const { approvalRequests, sessionScopeRules } = schema;
 export interface UpstreamServices {
   vault: TokenVault;
   sessionTokens: SessionTokenSigner;
+  requestStates: RequestStateSealer;
   transport: UpstreamTransport;
   connector: UpstreamConnector;
   /** Google Drive's OAuth client, or undefined when Google Drive is not configured (D1, D11). */
@@ -48,6 +50,7 @@ export function createUpstreamServices({
   return {
     vault,
     sessionTokens: new SessionTokenSigner(vaultKeyring),
+    requestStates: new RequestStateSealer(vaultKeyring),
     transport: new UpstreamTransport({ vault, now, fetch, extraHeadersByAdapter }),
     connector: new UpstreamConnector({ db, vault, now, fetch, revocationTimeoutMs }),
     ...(google !== undefined && { google }),
