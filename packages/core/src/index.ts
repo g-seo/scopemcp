@@ -17,6 +17,9 @@ export {
   type RequestStateBinding,
   type RequestStatePayload,
   RequestStateSealer,
+  type StatusTicketBinding,
+  type StatusTicketPayload,
+  StatusTicketSealer,
 } from './request-state.js';
 export { isPlainObject, validateSelector } from './selector.js';
 export {
@@ -42,7 +45,9 @@ export {
   ACCESS_DENIED_OR_NOT_FOUND,
   auditTargetId,
   OPAQUE_ERROR,
+  OPAQUE_ERROR_TEXT,
   runAdapterTool,
+  SCOPE_EXPANSION_HINT,
   writeAuditLog,
 } from './tool-call.js';
 export { asRecord, upstreamUrl } from './upstream-http.js';

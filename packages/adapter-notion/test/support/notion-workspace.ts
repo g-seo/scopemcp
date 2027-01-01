@@ -157,14 +157,16 @@ ${node.body ?? ''}
 
     if (name === 'notion-search') {
       const root = refToId(args.page_url);
-      if (!root || !nodes.has(root) || revoked.has(root)) return denied();
+      if (args.page_url !== undefined && (!root || !nodes.has(root) || revoked.has(root)))
+        return denied();
       const query = String(args.query).toLowerCase();
       return result({
         results: [...nodes.values()]
           .filter(
             (node) =>
               !revoked.has(node.id) &&
-              (searchLeaks.includes(node.id) ||
+              (!root ||
+                searchLeaks.includes(node.id) ||
                 node.id === root ||
                 ancestors(node).some(({ id }) => id === root)) &&
               `${node.title} ${node.highlight ?? node.body ?? ''}`.toLowerCase().includes(query),

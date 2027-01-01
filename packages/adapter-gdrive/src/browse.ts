@@ -1,4 +1,10 @@
-import type { JsonObject, ScopedUpstreamInvoker, ScopeNode } from '@scopemcp/adapter-sdk';
+import {
+  type JsonObject,
+  type ScopedUpstreamInvoker,
+  type ScopeNode,
+  scopeSearchQuery,
+  scopeSearchTitle,
+} from '@scopemcp/adapter-sdk';
 import {
   type DriveItem,
   isConcreteDriveId,
@@ -9,6 +15,8 @@ import {
   parseSearchResult,
   ROOT_ALIAS,
 } from './drive-format.js';
+
+import { escapeDriveLiteral } from './tools.js';
 
 const MAX_PAGES = 10;
 
@@ -112,4 +120,40 @@ export async function browseDriveScope(upstream: ScopedUpstreamInvoker, input: J
   if (item.kind === 'file') return { root: node(item, false), children: [] };
   const children = await directChildren(upstream, item);
   return { root: node(item, children.length > 0), children };
+}
+
+export async function searchDriveScope(upstream: ScopedUpstreamInvoker, input: JsonObject) {
+  const query = scopeSearchQuery(input.query);
+  const escaped = escapeDriveLiteral(query);
+  const { files } = parseSearchResult(
+    await upstream.invoke('search_files', {
+      query: `name contains '${escaped}' and trashed = false`,
+      excludeContentSnippets: true,
+    }),
+  );
+
+  const results = new Map<string, ScopeNode>();
+  for (const entry of files) {
+    const record = object(entry);
+    if (!record) continue;
+    let item: DriveItem;
+    try {
+      item = normalizeFile(record);
+    } catch {
+      continue;
+    }
+    if (
+      item.trashed ||
+      item.kind === 'shortcut' ||
+      !isConcreteDriveId(item.id) ||
+      results.has(item.id)
+    )
+      continue;
+    results.set(item.id, {
+      ...node(item, item.kind === 'folder'),
+      title: scopeSearchTitle(item.title),
+    });
+    if (results.size === 50) break;
+  }
+  return { results: [...results.values()] };
 }

@@ -9,7 +9,12 @@ import {
   serviceName,
 } from '../api.js';
 import { CopyButton } from '../components/CopyButton.js';
-import { ScopePicker, type ScopeRuleInput, type ScopeTree } from '../components/ScopePicker.js';
+import {
+  type ScopeNode,
+  ScopePicker,
+  type ScopeRuleInput,
+  type ScopeTree,
+} from '../components/ScopePicker.js';
 
 const BINDING_LABELS = {
   anthropic_session: 'Claude conversation',
@@ -136,6 +141,18 @@ export function SessionsPage() {
         ? 'Cannot load Google Drive items. Check the URL and your access.'
         : 'Cannot load Notion pages. Check the URL and your access.',
     );
+  }
+
+  function search(adapterId: string, query: string) {
+    return run(async () => {
+      const { status, data } = await api<{ results: ScopeNode[] }>('/api/sessions/search', {
+        method: 'POST',
+        body: { adapterId, query },
+        csrfToken,
+      });
+      if (status !== 200) throw new Error();
+      return data.results;
+    }, 'Cannot search this service. Check your access and try again.');
   }
 
   async function createProfile(rules: ScopeRuleInput[]) {
@@ -269,6 +286,7 @@ export function SessionsPage() {
               key={createdUrl}
               adapters={adapters}
               browse={browse}
+              search={search}
               onSave={createProfile}
               saveLabel="Create Profile URL"
               disabled={busy}
@@ -295,6 +313,7 @@ export function SessionsPage() {
               key={createdCode?.id ?? ''}
               adapters={adapters}
               browse={browse}
+              search={search}
               onSave={createSigned}
               saveLabel="Create signed session"
               disabled={busy}
@@ -396,6 +415,7 @@ export function SessionsPage() {
                   key={editorKey(session)}
                   adapters={adapters}
                   browse={browse}
+                  search={search}
                   initialRules={session.rules.map(ruleInput)}
                   onSave={(rules) =>
                     mutate(`${sessionPath(session)}/rules`, { rules }, () => setEditing(''))

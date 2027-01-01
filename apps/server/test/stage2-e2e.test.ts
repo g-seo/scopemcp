@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { schema } from '@scopemcp/core';
+import { OPAQUE_ERROR_TEXT, schema } from '@scopemcp/core';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -47,7 +47,7 @@ const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const SHORTCUT_MIME = 'application/vnd.google-apps.shortcut';
 const DOC_MIME = 'application/vnd.google-apps.document';
 const MCP_2026 = '2026-07-28';
-const OPAQUE_TEXT = 'ACCESS_DENIED_OR_NOT_FOUND';
+const OPAQUE_TEXT = OPAQUE_ERROR_TEXT;
 const opaque = { content: [{ type: 'text', text: OPAQUE_TEXT }], isError: true };
 
 // Notion pages (UUIDs).
@@ -1172,7 +1172,11 @@ describe.each(MODES)('$name mixed Notion + Google Drive sessions', (mode) => {
     const approvalStart = driveLog.length;
     const approved = await post(approvePath, { csrfNonce });
     expect(approved.status).toBe(200);
-    expect(await approved.json()).toEqual({ ok: true, status: 'APPROVED' });
+    expect(await approved.json()).toEqual({
+      ok: true,
+      status: 'APPROVED',
+      allowed: expect.any(Object),
+    });
     expect(driveCallsSince(approvalStart).map(({ name, args }) => [name, args])).toEqual([
       ['get_file_metadata', { fileId: D.expansion }],
     ]);

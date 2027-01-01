@@ -1,13 +1,14 @@
 import type { ScopeAdapter } from '@scopemcp/adapter-sdk';
-import { browseDriveScope } from './browse.js';
+import { browseDriveScope, searchDriveScope } from './browse.js';
 import { manifest } from './manifest.js';
 import { executeDriveTool } from './tools.js';
 
-export const gdriveAdapter: ScopeAdapter = {
+export const gdriveAdapter = {
   manifest,
   browseScope: browseDriveScope,
+  searchScope: searchDriveScope,
   executeTool: executeDriveTool,
-};
+} satisfies ScopeAdapter;
 
 export { DRIVE_ID_PATTERN, driveUrl, isDriveId, parseDriveId } from './drive-format.js';
 export { MASK, maskDriveText } from './masking.js';

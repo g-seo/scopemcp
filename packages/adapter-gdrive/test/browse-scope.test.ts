@@ -303,3 +303,53 @@ describe('Google Drive scope browsing', () => {
     });
   });
 });
+
+it('pushes down escaped title search and emits only concrete, live file and folder nodes', async () => {
+  const ws = createDriveWorkspace(driveTree());
+  const query = "Q'u\\ote";
+  ws.update(ID.doc, { title: `${query}\n${'t'.repeat(300)}` });
+  ws.update(ID.allowed, { title: `${query} Projects` });
+  ws.update(ID.shortIn, { title: `${query} Shortcut` });
+  ws.update(ID.trashed, { title: `${query} Trash` });
+  ws.extraHits.push(ws.fileRecord(ID.doc), ws.fileRecord(ID.trashed), {
+    id: 'root',
+    title: query,
+    mimeType: FOLDER,
+  });
+  expect(await gdriveAdapter.searchScope(ws.invoker(), { query: ` ${query} ` })).toEqual({
+    results: [
+      folderNode(ID.allowed, `${query} Projects`),
+      fileNode(ID.doc, `${query} ${'t'.repeat(192)}`),
+    ],
+  });
+  expect(ws.calls).toEqual([
+    {
+      name: 'search_files',
+      args: {
+        query: String.raw`name contains 'Q\'u\\ote' and trashed = false`,
+        excludeContentSnippets: true,
+      },
+    },
+  ]);
+  await expect(gdriveAdapter.searchScope(ws.invoker(), { query: ' ' })).rejects.toThrow(
+    'INVALID_SCOPE_INPUT',
+  );
+  expect(ws.calls).toHaveLength(1);
+});
+
+it('caps Drive search results and uses only the first page', async () => {
+  const ws = createDriveWorkspace(driveTree(), { pageSize: 51 });
+  ws.extraHits.push(
+    ...Array.from({ length: 60 }, (_, i) => ({
+      id: `ConcreteId${i}`,
+      title: 'Find me',
+      mimeType: DOC,
+      owner: 'Private owner',
+    })),
+  );
+  const { results } = await gdriveAdapter.searchScope(ws.invoker(), { query: 'Find' });
+  expect(results).toHaveLength(50);
+  expect(results.at(-1)).toEqual(fileNode('ConcreteId49', 'Find me'));
+  expect(ws.calls).toHaveLength(1);
+  expect(JSON.stringify(results)).not.toContain('Private owner');
+});

@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { OPAQUE_ERROR_TEXT } from '@scopemcp/core';
 import SqliteDatabase from 'better-sqlite3';
 import { expect, it } from 'vitest';
 import {
@@ -37,7 +38,7 @@ const childB = fixtureId(4);
 const extra = fixtureId(5);
 const refA = 'notion-file-block://workers-alpha-capability';
 const query = 'workers-search-canary';
-const opaque = { content: [{ type: 'text', text: 'ACCESS_DENIED_OR_NOT_FOUND' }], isError: true };
+const opaque = { content: [{ type: 'text', text: OPAQUE_ERROR_TEXT }], isError: true };
 const docs = [
   { id: rootA, title: 'Root Alpha Canary' },
   {
@@ -157,14 +158,44 @@ it('serves Stage 1 over HTTP and preserves policy and signed bindings across a w
     expect(search.text).not.toContain('Private beta snippet');
 
     expect((await fetchPage(beta, extra)).result).toEqual(opaque);
-    const expansion = await call(beta, 'scope_request_expansion', {
-      adapterId: 'notion',
-      selector: scopeRule(extra, false).selector,
-      reason: 'Expansion reason canary',
+    const cardCall = async (name: string, args: object, meta = {}) => {
+      const response = await mcp(
+        fetch,
+        token,
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name, arguments: args, _meta: meta },
+        },
+        { 'MCP-Protocol-Version': '2026-07-28' },
+      );
+      expect(response.status).toBe(200);
+      return (await response.json()).result;
+    };
+    const expansion = await cardCall(
+      'scope_request_expansion',
+      {
+        adapterId: 'notion',
+        selector: scopeRule(extra, false).selector,
+        reason: 'Expansion reason canary',
+      },
+      {
+        'com.anthropic/session': beta,
+        'io.modelcontextprotocol/clientCapabilities': {
+          extensions: {
+            'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] },
+          },
+        },
+      },
+    );
+    expect(expansion.structuredContent.status).toBe('PENDING_USER_APPROVAL');
+    const { requestId } = expansion.structuredContent;
+    const ticket = expansion._meta['scopemcp/approvalCard'].statusTicket;
+    expect(ticket).not.toBe(requestId);
+    expect((await cardCall('scope_setup_status', { ticket })).structuredContent).toEqual({
+      status: 'pending',
     });
-    expect(expansion.result.structuredContent).toMatchObject({ status: 'PENDING_USER_APPROVAL' });
-    const requestId = expansion.result.structuredContent?.requestId;
-    expect(requestId).toBeTruthy();
     const approvalPath = `/api/approvals/${requestId}`;
     const detail = await fetch(approvalPath, human(admin, { method: 'GET' }));
     expect(detail.status).toBe(200);
@@ -181,7 +212,15 @@ it('serves Stage 1 over HTTP and preserves policy and signed bindings across a w
     ).toBe(403);
     const approved = await fetch(`${approvalPath}/approve`, human(admin, { body }));
     expect(approved.status).toBe(200);
-    expect(await approved.json()).toEqual({ ok: true, status: 'APPROVED' });
+    expect(await approved.json()).toEqual({
+      ok: true,
+      status: 'APPROVED',
+      allowed: expect.any(Object),
+    });
+    expect((await cardCall('scope_setup_status', { ticket })).structuredContent).toEqual({
+      status: 'approved',
+      allowed: { count: 1, items: [{ adapterId: 'notion', label: extra }] },
+    });
     expect((await fetchPage(beta, extra)).text).toContain('Private expansion body');
     expect((await fetchPage(alpha, extra)).result).toEqual(opaque);
 

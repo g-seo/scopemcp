@@ -16,6 +16,7 @@ import {
   prepareRuleSave,
   replaceSessionRules,
   saveFailure,
+  searchAdapterScope,
 } from './bind.js';
 import { readJson, rejectBearer, requireHumanSession } from './control-plane.js';
 import { profileResource } from './oauth.js';
@@ -39,6 +40,12 @@ export function registerFallbackSessionRoutes(app: Hono, ctx: GatewayContext) {
     const { body, response } = await readJson(c);
     if (response) return response;
     return browseAdapterScope(c, ctx, c.get('humanSession').userId, body.adapterId, body.url);
+  });
+
+  api.post('/api/sessions/search', rejectBearer, requireCsrf, async (c) => {
+    const { body, response } = await readJson(c);
+    if (response) return response;
+    return searchAdapterScope(c, ctx, c.get('humanSession').userId, body.adapterId, body.query);
   });
 
   async function createSession(c: Context, profile: boolean) {

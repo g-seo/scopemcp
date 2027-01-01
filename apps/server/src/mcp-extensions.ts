@@ -57,7 +57,7 @@ export interface McpToolHandler {
 export function clientSupports(caps: unknown, request: InputRequest): boolean {
   if (!isPlainObject(caps) || !isPlainObject(caps.elicitation)) return false;
   const { elicitation } = caps;
-  if (request.params.mode === 'url') return isPlainObject(elicitation.url);
+  if (request.params.mode === 'url') return clientSupportsUrlElicitation(caps);
   return (
     isPlainObject(elicitation.form) ||
     (!Object.hasOwn(elicitation, 'form') && !Object.hasOwn(elicitation, 'url'))
@@ -82,4 +82,20 @@ export function validateExtensions(
     }
     uris.add(uri);
   }
+}
+
+export const APPROVAL_CARD_META_KEY = 'scopemcp/approvalCard';
+
+export function clientSupportsUi(caps: unknown): boolean {
+  if (!isPlainObject(caps) || !isPlainObject(caps.extensions)) return false;
+  const ui = caps.extensions[UI_EXTENSION_ID];
+  return (
+    isPlainObject(ui) && Array.isArray(ui.mimeTypes) && ui.mimeTypes.includes(MCP_APP_MIME_TYPE)
+  );
+}
+
+export function clientSupportsUrlElicitation(caps: unknown): boolean {
+  return (
+    isPlainObject(caps) && isPlainObject(caps.elicitation) && isPlainObject(caps.elicitation.url)
+  );
 }

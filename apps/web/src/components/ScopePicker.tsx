@@ -21,6 +21,8 @@ export type ScopeRuleInput = {
 };
 export type BrowseScope = (adapterId: string, url: string) => Promise<ScopeTree | null>;
 
+export type SearchScope = (adapterId: string, query: string) => Promise<ScopeNode[] | null>;
+
 export const MAX_RULES = 100;
 
 type Selection = {
@@ -121,6 +123,7 @@ function toRule(selection: Selection): ScopeRuleInput {
 export function ScopePicker({
   adapters,
   browse,
+  search,
   onSave,
   saveLabel,
   disabled,
@@ -128,6 +131,7 @@ export function ScopePicker({
 }: {
   adapters: readonly AdapterStatus[];
   browse: BrowseScope;
+  search?: SearchScope;
   onSave: (rules: ScopeRuleInput[]) => Promise<void>;
   saveLabel: string;
   disabled?: boolean;
@@ -139,11 +143,13 @@ export function ScopePicker({
   const adapterId = available.some(({ id }) => id === chosen) ? chosen : (available[0]?.id ?? '');
   // Each browse level remembers the service that produced it, so its IDs never reach another one.
   const [trees, setTrees] = useState<{ adapterId: string; tree: ScopeTree }[]>([]);
+  const [matches, setMatches] = useState<{ adapterId: string; nodes: ScopeNode[] }>();
   const [treeAdapter, setTreeAdapter] = useState(adapterId);
   if (treeAdapter !== adapterId) {
     // The effective service changed, also when a status reload made the chosen one unavailable.
     setTreeAdapter(adapterId);
     setTrees([]);
+    setMatches(undefined);
   }
   const [selected, setSelected] = useState(
     () =>
@@ -190,6 +196,20 @@ export function ScopePicker({
     if (typeof url === 'string') void loadTree(url, false);
   }
 
+  async function submitSearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const query = new FormData(event.currentTarget).get('query');
+    if (!search || !adapterId || typeof query !== 'string' || !query.trim()) return;
+    setBusy(true);
+    setMatches(undefined);
+    try {
+      const nodes = await search(adapterId, query.trim());
+      if (nodes) setMatches({ adapterId, nodes });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function update(key: string, selection: Selection | undefined) {
     setSelected((current) => {
       const next = new Map(current);
@@ -209,7 +229,7 @@ export function ScopePicker({
     }
   }
 
-  function renderTreeNode(node: ScopeNode, canBrowse: boolean) {
+  function renderTreeNode(node: ScopeNode, canBrowse: boolean, drillDown = true) {
     const key = keyOf(adapterId, node.resourceId);
     const selection = selected.get(key);
     const widenable = canIncludeDescendants(adapterId, node.resourceType);
@@ -244,7 +264,7 @@ export function ScopePicker({
           </label>
         )}{' '}
         {canBrowse && node.hasChildren && (
-          <button type="button" onClick={() => loadTree(node.resourceId, true)}>
+          <button type="button" onClick={() => loadTree(node.resourceId, drillDown)}>
             {copy.drillDown}
           </button>
         )}
@@ -321,6 +341,26 @@ export function ScopePicker({
           {copy.hint && <p>{copy.hint}</p>}
         </form>
       )}
+      {search && adapterId && (
+        <form onSubmit={submitSearch}>
+          <label>
+            Search {serviceName(adapterId, adapters)} by title{' '}
+            <input key={adapterId} name="query" required maxLength={100} disabled={locked} />
+          </label>{' '}
+          <button type="submit" disabled={locked}>
+            Search
+          </button>
+        </form>
+      )}
+      {matches?.adapterId === adapterId &&
+        (matches.nodes.length > 0 ? (
+          <fieldset disabled={locked}>
+            <legend>Search results</legend>
+            <ul>{matches.nodes.map((node) => renderTreeNode(node, true, false))}</ul>
+          </fieldset>
+        ) : (
+          <p role="status">No matching items.</p>
+        ))}
       {tree && (
         <fieldset disabled={locked}>
           <legend>{copy.legend}</legend>

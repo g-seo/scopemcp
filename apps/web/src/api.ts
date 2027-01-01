@@ -14,6 +14,8 @@ export async function api<T>(
   return { status: response.status, data: (await response.json()) as T };
 }
 
+export type AllowedSummary = { count: number; items: { adapterId: string; label: string }[] };
+
 export type Session = { user: { id: string; label: string }; csrfToken: string };
 
 export function signInNextPath(): string {

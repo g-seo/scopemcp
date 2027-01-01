@@ -1,4 +1,4 @@
-import { schema } from '@scopemcp/core';
+import { OPAQUE_ERROR_TEXT, schema } from '@scopemcp/core';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
@@ -149,7 +149,11 @@ async function bind(
 ) {
   const response = await save(admin, await setup(key, metadata), rules);
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ ok: true, ruleCount: rules.length });
+  expect(await response.json()).toEqual({
+    ok: true,
+    ruleCount: rules.length,
+    allowed: expect.any(Object),
+  });
 }
 
 async function expectScope(key: string, rules: ReturnType<typeof rule>[], absent: string[]) {
@@ -210,7 +214,7 @@ it('offers a fresh setup link for unbound, revoked, and empty scopes without inv
   await needsScope('notion_search', { query: 'x' });
   await bind(A, [rule(P1, true)]);
   expect(await callTool('notion_fetch', meta(A), { id: P1 })).toEqual({
-    content: [{ type: 'text', text: 'ACCESS_DENIED_OR_NOT_FOUND' }],
+    content: [{ type: 'text', text: OPAQUE_ERROR_TEXT }],
     isError: true,
   });
   app.db.update(workSessions).set({ status: 'revoked' }).run();

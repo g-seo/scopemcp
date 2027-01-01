@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, loadSession } from '../api.js';
+import { type AllowedSummary, api, loadSession } from '../api.js';
+import { AllowedItems } from '../components/AllowedItems.js';
 
 type Approval = {
   id: string;
@@ -12,6 +13,7 @@ type Approval = {
 type ApprovalDetail = Approval & {
   status: 'PENDING' | 'APPROVED' | 'DENIED' | 'EXPIRED';
   csrfNonce?: string;
+  allowed?: AllowedSummary;
 };
 
 const statusLabels = {
@@ -61,16 +63,22 @@ export function ApprovalsPage({ id }: { id?: string }) {
     setBusy(true);
     setError('');
     try {
-      const { status, data } = await api<{ status?: ApprovalDetail['status']; error?: string }>(
-        `${path}/${action}`,
-        {
-          method: 'POST',
-          csrfToken,
-          body: { csrfNonce: approval.csrfNonce },
-        },
-      );
+      const { status, data } = await api<{
+        status?: ApprovalDetail['status'];
+        error?: string;
+        allowed?: AllowedSummary;
+      }>(`${path}/${action}`, {
+        method: 'POST',
+        csrfToken,
+        body: { csrfNonce: approval.csrfNonce },
+      });
       if (status === 200 && data.status)
-        setApproval({ ...approval, status: data.status, csrfNonce: undefined });
+        setApproval({
+          ...approval,
+          status: data.status,
+          csrfNonce: undefined,
+          allowed: data.allowed,
+        });
       else {
         setError(
           status === 409 && data?.error === 'resource_unverified'
@@ -132,6 +140,9 @@ export function ApprovalsPage({ id }: { id?: string }) {
               ]
             }
           </p>
+          {approval.status === 'APPROVED' && approval.allowed && (
+            <AllowedItems allowed={approval.allowed} />
+          )}
           {approval.csrfNonce && (
             <>
               <button type="button" disabled={busy} onClick={() => decide('approve')}>
