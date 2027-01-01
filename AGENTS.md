@@ -54,3 +54,32 @@ Drive scope rule.
   lowercase UUID in `users.notion_user_id_hash`.
 - Dashboard reconnect must prove the same owner. Disconnect preserves the owner hash.
   Password sign-in is removed. Legacy linking clears the email and password hash.
+
+### 5. Write guards must be driver-neutral and security state must live in SQLite (#39)
+
+Never rely on `.run().changes` for single-use or race-guarded writes, and never keep security
+enforcement state only in process memory.
+
+- `drizzle-orm/durable-sqlite`'s `run()` returns a cursor with no `.changes` property, so
+  `.run().changes` checks pass on Node (`better-sqlite3`) and fail silently on Cloudflare
+  Workers. Use `.returning()` plus row-count checks (as in `packages/core/src/write-guards.ts`)
+  and test new guards against both drivers.
+- Cloudflare Workers Durable Objects evict after short idle periods. State that decides allow,
+  deny, hopping protection, or rate limits (`session_capabilities`, `session_cap_generations`,
+  `transport_sessions`, `setup_code_failures`) must be persisted in SQLite, never kept only in
+  in-memory maps.
+
+### 6. Enable `PRAGMA foreign_keys = ON` after SQLite migrations and verify real upgrades (#42)
+
+Never enable `PRAGMA foreign_keys = ON` before running Drizzle migrations, and avoid
+`DROP TABLE` rebuilds of referenced parent tables such as `users`.
+
+- Drizzle's synchronous SQLite migrator runs inside `BEGIN...COMMIT`, where SQLite ignores
+  `PRAGMA foreign_keys = OFF`. Dropping a parent table while `foreign_keys = ON` triggers
+  `ON DELETE CASCADE` across every `user_id` foreign key and wipes real databases on upgrade,
+  even though fresh-schema tests pass.
+- Both `openDatabase` (`packages/core/src/db/node.ts`) and `migrateDurableDatabase`
+  (`apps/worker/src/db.ts`) must enable `PRAGMA foreign_keys = ON` and run
+  `PRAGMA foreign_key_check` only after `migrate()`. Any migration that alters a referenced
+  parent table must be covered by a real-upgrade test starting from earlier migrations with
+  seeded child rows.
