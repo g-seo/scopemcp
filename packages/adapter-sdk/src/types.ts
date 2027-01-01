@@ -106,6 +106,12 @@ export interface ScopeAdapter {
     input: JsonObject,
   ): Promise<{ root: ScopeNode; children: ScopeNode[] }>;
 
+  /** Searches titles for the authenticated web scope picker. */
+  searchScope?(
+    upstream: ScopedUpstreamInvoker,
+    input: JsonObject,
+  ): Promise<{ results: ScopeNode[] }>;
+
   /**
    * Runs one exposed tool. The adapter must verify each resource against `rules` with live
    * upstream data and remove out-of-scope content. If it cannot prove access, it must deny.

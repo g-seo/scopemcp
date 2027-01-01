@@ -79,6 +79,7 @@ export function scopeRule(
 
 const SEARCH_ANCESTORS =
   /^'([A-Za-z0-9_-]+)' in ancestors and trashed = false and fullText contains '((?:\\.|[^'\\])*)'$/;
+const NAME_CONTAINS = /^name contains '((?:[^'\\]|\\.)*)' and trashed = false$/;
 const LIST_CHILDREN = /^parentId = '([A-Za-z0-9_-]+)' and trashed = false$/;
 
 export function createDriveWorkspace(input: DriveNode[], options: WorkspaceOptions = {}) {
@@ -195,6 +196,7 @@ export function createDriveWorkspace(input: DriveNode[], options: WorkspaceOptio
       let matches: DriveNode[];
       const children = LIST_CHILDREN.exec(args.query);
       const search = SEARCH_ANCESTORS.exec(args.query);
+      const nameMatch = NAME_CONTAINS.exec(args.query);
       if (children) {
         const [, folderId] = children;
         if (!visible(nodes.get(folderId ?? ''))) return failure();
@@ -212,8 +214,12 @@ export function createDriveWorkspace(input: DriveNode[], options: WorkspaceOptio
             ancestors(node).some(({ id }) => id === folderId) &&
             `${node.title} ${node.body ?? ''}`.toLowerCase().includes(text),
         );
+      } else if (nameMatch) {
+        const text = (nameMatch[1] ?? '').replace(/\\(.)/g, '$1').toLowerCase();
+        matches = [...nodes.values()].filter(
+          (node) => visible(node) && !node.trashed && node.title.toLowerCase().includes(text),
+        );
       } else {
-        // The mock refuses any query that is not restricted to a folder.
         return failure();
       }
       const files = [...matches.map(file), ...extraHits];

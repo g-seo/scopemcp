@@ -154,3 +154,68 @@ it('rejects an anchored preamble for a different document ID', async () => {
     'NOTION_SCOPE_UNAVAILABLE',
   );
 });
+
+it('searches workspace titles and projects only deduplicated scope nodes', async () => {
+  const ws = createNotionWorkspace([
+    { id: ROOT, type: 'page', title: 'Workspace' },
+    {
+      id: PAGE,
+      type: 'page',
+      title: ` Report\n${'x'.repeat(250)}`,
+      parent: ROOT,
+      highlight: 'Private highlight',
+    },
+    { id: DATABASE, type: 'database', title: 'Report archive', body: 'Private body' },
+    { id: MENTION, type: 'page', title: 'Unrelated', highlight: 'Report private match' },
+  ]);
+  const upstream = ws.invoker();
+  expect(await notionAdapter.searchScope(upstream, { query: ' Report ' })).toEqual({
+    results: [
+      {
+        resourceId: PAGE,
+        resourceType: 'page',
+        title: `Report ${'x'.repeat(193)}`,
+        hasChildren: true,
+      },
+      {
+        resourceId: DATABASE,
+        resourceType: 'database',
+        title: 'Report archive',
+        hasChildren: true,
+      },
+    ],
+  });
+  expect(ws.calls).toEqual([
+    { name: 'notion-search', args: { query: 'Report', query_type: 'internal' } },
+  ]);
+  await expect(notionAdapter.searchScope(upstream, { query: ' ' })).rejects.toThrow(
+    'INVALID_SCOPE_INPUT',
+  );
+  expect(ws.calls).toHaveLength(1);
+});
+
+it('drops conflicting and unsupported Notion search entries and caps the results', async () => {
+  const hit = { id: PAGE, url: pageUrl, type: 'page', title: 'Match', path: 'Private path' };
+  const entries = [
+    { ...hit, url: databaseUrl },
+    { ...hit, type: 'folder' },
+    hit,
+    hit,
+    ...Array.from({ length: 25 }, (_, i) => ({ ...hit, url: undefined, id: fixtureId(i + 50) })),
+  ];
+  const mock = {
+    invoke: vi.fn().mockResolvedValue({
+      content: [{ type: 'text', text: JSON.stringify({ results: entries }) }],
+    }),
+  };
+  const { results } = await notionAdapter.searchScope(mock, { query: 'Match' });
+  expect(results).toHaveLength(20);
+  expect(results[0]).toEqual({
+    resourceId: PAGE,
+    resourceType: 'page',
+    title: 'Match',
+    hasChildren: true,
+  });
+  expect(results[1]?.resourceId).toBe(fixtureId(50));
+  expect(JSON.stringify(results)).not.toContain('Private path');
+});
