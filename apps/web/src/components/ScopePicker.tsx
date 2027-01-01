@@ -42,33 +42,33 @@ type Copy = {
 };
 
 const NOTION_COPY: Copy = {
-  input: 'Notion 주소 또는 ID',
-  find: '문서 찾기',
-  legend: '읽을 문서 선택',
-  descendants: '하위 페이지 포함',
-  drillDown: '하위 페이지 보기',
-  back: '상위 페이지로',
+  input: 'Notion URL or ID',
+  find: 'Find pages',
+  legend: 'Select pages to read',
+  descendants: 'Include subpages',
+  drillDown: 'Show subpages',
+  back: 'Back to parent page',
 };
 const COPY: Record<string, Copy> = {
   notion: NOTION_COPY,
   gdrive: {
-    input: 'Google Drive 주소 또는 ID',
-    find: '항목 찾기',
-    legend: '읽을 파일과 폴더 선택',
-    descendants: '하위 항목 포함',
-    drillDown: '하위 항목 보기',
-    back: '상위 폴더로',
-    hint: '파일, 폴더, 공유 드라이브 주소나 ID를 입력하세요. 내 드라이브 주소나 root를 입력하면 Google Drive가 알려 준 실제 폴더 ID로 저장됩니다.',
+    input: 'Google Drive URL or ID',
+    find: 'Find items',
+    legend: 'Select files and folders to read',
+    descendants: 'Include contents',
+    drillDown: 'Show contents',
+    back: 'Back to parent folder',
+    hint: 'Enter the URL or ID of a file, folder, or shared drive. If you enter a My Drive URL or root, ScopeMCP saves the actual folder ID returned by Google Drive.',
   },
 };
 const TYPE_LABELS: Record<string, string> = {
-  page: '페이지',
-  database: '데이터베이스',
-  folder: '폴더',
-  file: '파일',
+  page: 'Page',
+  database: 'Database',
+  folder: 'Folder',
+  file: 'File',
 };
 const DORMANT =
-  '이 서비스를 지금 사용할 수 없어 범위가 멈춰 있습니다. 저장해도 그대로 유지되며, 원하면 제거할 수 있습니다. 서비스가 다시 연결되면 사용할 수 있습니다.';
+  'This service cannot be used right now, so its scopes are paused. They stay as they are when you save, and you can remove them. They work again when the service is reconnected.';
 
 const keyOf = (adapterId: string, resourceId: string) => JSON.stringify([adapterId, resourceId]);
 
@@ -269,7 +269,7 @@ export function ScopePicker({
         )}{' '}
         · {TYPE_LABELS[node.resourceType] ?? node.resourceType}
         {dormant && includeDescendants && ` · ${ownerCopy.descendants}`}
-        {dormant && <> · 사용할 수 없음</>}{' '}
+        {dormant && <> · Unavailable</>}{' '}
         {widenable && (
           <label>
             <input
@@ -283,7 +283,7 @@ export function ScopePicker({
           </label>
         )}{' '}
         <button type="button" onClick={() => update(key, undefined)}>
-          제거
+          Remove
         </button>
         {dormant && <p>{DORMANT}</p>}
       </li>
@@ -294,13 +294,12 @@ export function ScopePicker({
     <>
       {available.length === 0 ? (
         <p>
-          지금 범위를 추가할 수 있는 서비스가 없습니다. 대시보드에서 Notion이나 Google Drive를
-          연결하세요.
+          No service can take new scopes right now. Connect Notion or Google Drive in the dashboard.
         </p>
       ) : (
         <form onSubmit={submitBrowse}>
           <label>
-            서비스{' '}
+            Service{' '}
             <select
               value={adapterId}
               disabled={locked}
@@ -339,13 +338,13 @@ export function ScopePicker({
       {(selected.size > 0 || initialRules.length > 0) && (
         <fieldset disabled={locked}>
           <legend>
-            선택한 범위 ({selected.size}/{MAX_RULES})
+            Selected scopes ({selected.size}/{MAX_RULES})
           </legend>
           <ul>{Array.from(selected, ([key, selection]) => renderSelection(key, selection))}</ul>
           {selected.size === 0 && (
             <p>
-              저장하려면 범위를 하나 이상 고르세요. 모든 범위를 없애려면 규칙 철회나 세션 전체
-              철회를 사용하세요.
+              Select at least one scope to save. To remove all scopes, use Revoke this rule or
+              Revoke entire session.
             </p>
           )}
           <button

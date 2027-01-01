@@ -13,7 +13,7 @@ export function SetupPage() {
         if (data.required) setReady(true);
         else window.location.replace('/ui/login');
       })
-      .catch(() => setError('설정 상태를 확인할 수 없습니다.'));
+      .catch(() => setError('Cannot check setup status.'));
   }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -28,9 +28,9 @@ export function SetupPage() {
       });
       if (status === 201) window.location.assign('/ui/');
       else if (status === 409) window.location.assign('/ui/login');
-      else setError('관리자 계정을 만들 수 없습니다. 입력한 내용을 확인해 주세요.');
+      else setError('Cannot create the admin account. Check what you entered.');
     } catch {
-      setError('서버에 연결할 수 없습니다.');
+      setError('Cannot reach the server.');
     } finally {
       setBusy(false);
     }
@@ -38,19 +38,19 @@ export function SetupPage() {
 
   return (
     <main>
-      <h1>관리자 계정 만들기</h1>
+      <h1>Create admin account</h1>
       {error && <p role="alert">{error}</p>}
       {ready && (
         <form onSubmit={submit}>
           <p>
             <label>
-              이메일{' '}
+              Email{' '}
               <input name="email" type="email" autoComplete="username" maxLength={254} required />
             </label>
           </p>
           <p>
             <label>
-              비밀번호 (12자 이상){' '}
+              Password (at least 12 characters){' '}
               <input
                 name="password"
                 type="password"
@@ -62,7 +62,7 @@ export function SetupPage() {
             </label>
           </p>
           <button type="submit" disabled={busy}>
-            계정 만들기
+            Create account
           </button>
         </form>
       )}

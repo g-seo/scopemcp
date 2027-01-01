@@ -12,23 +12,23 @@ import { CopyButton } from '../components/CopyButton.js';
 import { ScopePicker, type ScopeRuleInput, type ScopeTree } from '../components/ScopePicker.js';
 
 const BINDING_LABELS = {
-  anthropic_session: 'Claude 대화',
-  openai_session: 'ChatGPT 대화',
-  profile_url: '프로파일 URL',
-  signed_token: '서명 세션 코드',
+  anthropic_session: 'Claude conversation',
+  openai_session: 'ChatGPT conversation',
+  profile_url: 'Profile URL',
+  signed_token: 'Signed session code',
 };
 const PROFILE_HINT =
-  '프로파일 URL 주소는 /mcp/p/<슬러그> 형식입니다. RFC 8707 resource 매개변수를 지원하는 OAuth 클라이언트만 연결할 수 있습니다.';
+  'Profile URLs have the form /mcp/p/<slug>. Only OAuth clients that support the RFC 8707 resource parameter can connect.';
 const SIGNED_HINT =
-  'MCP 도구를 부를 때 이 코드를 session_token 인자로 보내세요. 코드는 비밀번호처럼 보관하세요.';
+  'Send this code as the session_token argument when you call MCP tools. Keep the code as private as a password.';
 const SLUG_PATTERN = String.raw`[a-z0-9](?:[a-z0-9\-]{0,62}[a-z0-9])?`;
 const INVALID_SLUG =
-  '슬러그는 영문 소문자, 숫자, 하이픈만 쓸 수 있습니다. 처음과 끝에는 영문 소문자 또는 숫자를 쓰세요.';
-const SAVE_ERROR = '저장할 수 없습니다. 다시 시도하세요.';
+  'A slug can contain only lowercase letters, digits, and hyphens, and must start and end with a lowercase letter or digit.';
+const SAVE_ERROR = 'Cannot save. Try again.';
 const SLUG_TAKEN =
-  '이미 사용 중인 슬러그입니다. 철회된 프로파일이라면 아래 목록에서 범위 편집으로 다시 활성화하세요.';
+  'This slug is already in use. If the profile was revoked, reactivate it with Edit scope in the list below.';
 const HOST_EDIT_HINT =
-  'Claude와 ChatGPT 대화의 범위는 그 대화에서 받은 설정 링크(scope_setup)에서 Notion과 Google Drive를 함께 편집하세요.';
+  'Edit the scope of a Claude or ChatGPT conversation, for Notion and Google Drive together, through the setup link (scope_setup) from that conversation.';
 
 /** A stored rule row from GET /api/sessions. Only adapterId, selector and displayLabel are sent. */
 type Rule = ScopeRuleInput & { id: string };
@@ -96,7 +96,7 @@ export function SessionsPage() {
       setCsrfToken(session.csrfToken);
       await reload();
     }
-    load().catch(() => setError('대화별 범위를 불러올 수 없습니다.'));
+    load().catch(() => setError('Cannot load conversation scopes.'));
   }, []);
 
   async function reload() {
@@ -107,7 +107,7 @@ export function SessionsPage() {
 
   async function run<T>(
     action: () => Promise<T>,
-    failure = '처리할 수 없습니다. 페이지를 새로고침해 주세요.',
+    failure = 'Cannot complete this action. Refresh the page.',
   ) {
     setBusy(true);
     setError('');
@@ -133,8 +133,8 @@ export function SessionsPage() {
         return response.data;
       },
       adapterId === 'gdrive'
-        ? 'Google Drive 항목을 불러올 수 없습니다. 주소와 접근 권한을 확인하세요.'
-        : 'Notion 문서를 불러올 수 없습니다. 주소와 접근 권한을 확인하세요.',
+        ? 'Cannot load Google Drive items. Check the URL and your access.'
+        : 'Cannot load Notion pages. Check the URL and your access.',
     );
   }
 
@@ -199,8 +199,7 @@ export function SessionsPage() {
   }
 
   function revoke(session: Session, rule?: Rule) {
-    if (!window.confirm(rule ? '이 규칙을 철회할까요?' : '이 세션의 모든 범위를 철회할까요?'))
-      return;
+    if (!window.confirm(rule ? 'Revoke this rule?' : 'Revoke all scopes of this session?')) return;
     const base = sessionPath(session);
     if (rule) return mutate(`${base}/rules/${encodeURIComponent(rule.id)}/revoke`);
     return mutate(`${base}/revoke`, undefined, () => {
@@ -217,7 +216,7 @@ export function SessionsPage() {
   function resetClient(session: Session) {
     if (
       window.confirm(
-        '연결된 OAuth 클라이언트를 해제할까요? 다음에 이 세션 코드를 쓰는 클라이언트가 세션을 차지합니다.',
+        'Reset the connected OAuth client? The next client that uses this session code claims the session.',
       )
     ) {
       return mutate(`${sessionPath(session)}/reset-client`);
@@ -238,18 +237,18 @@ export function SessionsPage() {
   return (
     <main>
       <p>
-        <a href="/ui/">대시보드</a>
+        <a href="/ui/">Dashboard</a>
       </p>
-      <h1>대화별 범위</h1>
+      <h1>Conversation scopes</h1>
       {error && <p role="alert">{error}</p>}
-      {!error && !sessions && <p role="status">불러오는 중</p>}
+      {!error && !sessions && <p role="status">Loading</p>}
       {sessions && (
         <>
           <section>
-            <h2>프로파일 URL 만들기</h2>
+            <h2>Create Profile URL</h2>
             <p>{PROFILE_HINT}</p>
             <label>
-              슬러그{' '}
+              Slug{' '}
               <input
                 value={slug}
                 onChange={(event) => setSlug(event.target.value)}
@@ -258,7 +257,7 @@ export function SessionsPage() {
               />
             </label>{' '}
             <label>
-              이름{' '}
+              Name{' '}
               <input
                 value={profileLabel}
                 onChange={(event) => setProfileLabel(event.target.value)}
@@ -271,20 +270,20 @@ export function SessionsPage() {
               adapters={adapters}
               browse={browse}
               onSave={createProfile}
-              saveLabel="프로파일 URL 만들기"
+              saveLabel="Create Profile URL"
               disabled={busy}
             />
             {createdUrl && (
               <p>
                 <code>{createdUrl}</code>{' '}
-                <CopyButton key={createdUrl} value={createdUrl} label="URL 복사" />
+                <CopyButton key={createdUrl} value={createdUrl} label="Copy URL" />
               </p>
             )}
           </section>
           <section>
-            <h2>서명 세션 만들기</h2>
+            <h2>Create signed session</h2>
             <label>
-              이름{' '}
+              Name{' '}
               <input
                 value={signedLabel}
                 onChange={(event) => setSignedLabel(event.target.value)}
@@ -297,14 +296,14 @@ export function SessionsPage() {
               adapters={adapters}
               browse={browse}
               onSave={createSigned}
-              saveLabel="서명 세션 만들기"
+              saveLabel="Create signed session"
               disabled={busy}
             />
             {createdCode && <SignedCode token={createdCode.token} />}
           </section>
         </>
       )}
-      {sessions?.length === 0 && <p>설정된 세션이 없습니다.</p>}
+      {sessions?.length === 0 && <p>No sessions are set up.</p>}
       {sessions?.map((session) => {
         const { bindingKind, profileUrl } = session;
         const active = session.status === 'active';
@@ -313,17 +312,17 @@ export function SessionsPage() {
           <section key={session.id}>
             <h2>{session.label}</h2>
             <p>
-              {BINDING_LABELS[bindingKind] ?? bindingKind} · {active ? '활성' : '철회됨'}
+              {BINDING_LABELS[bindingKind] ?? bindingKind} · {active ? 'Active' : 'Revoked'}
             </p>
             {bindingKind === 'profile_url' && profileUrl && (
               <p>
-                <code>{profileUrl}</code> <CopyButton value={profileUrl} label="URL 복사" />
+                <code>{profileUrl}</code> <CopyButton value={profileUrl} label="Copy URL" />
               </p>
             )}
             {bindingKind === 'profile_url' && session.status === 'revoked' && (
               <p>
                 {
-                  '철회된 프로파일입니다. 같은 슬러그는 새로 만들 수 없으며, 범위 편집에서 문서를 다시 저장하면 활성화됩니다.'
+                  'This profile was revoked. You cannot create a new profile with the same slug. Save its scope again in Edit scope to reactivate it.'
                 }
               </p>
             )}
@@ -331,23 +330,23 @@ export function SessionsPage() {
               <>
                 <p>
                   {session.clientBound
-                    ? 'OAuth 클라이언트에 연결됨'
-                    : '연결된 OAuth 클라이언트 없음'}
+                    ? 'Connected to an OAuth client'
+                    : 'No OAuth client connected'}
                 </p>
                 {active && (
                   <button type="button" disabled={busy} onClick={() => showCode(session)}>
-                    세션 코드 보기
+                    Show session code
                   </button>
                 )}
                 {code && <SignedCode token={code} />}
                 {session.clientBound && (
                   <button type="button" disabled={busy} onClick={() => resetClient(session)}>
-                    클라이언트 연결 초기화
+                    Reset client binding
                   </button>
                 )}
               </>
             )}
-            {session.rules.length === 0 && <p>문서 범위가 없습니다.</p>}
+            {session.rules.length === 0 && <p>No page scopes.</p>}
             <ul>
               {session.rules.map((rule) => (
                 <li key={rule.id}>
@@ -359,15 +358,15 @@ export function SessionsPage() {
                       · <code>{rule.selector.resourceId}</code>
                     </>
                   )}
-                  {rule.selector.includeDescendants && ' · 하위 항목 포함'}
+                  {rule.selector.includeDescendants && ' · Include contents'}
                   {!isAdapterAvailable(adapters.find(({ id }) => id === rule.adapterId)) &&
-                    ' · 사용할 수 없음 (서비스가 다시 연결될 때까지 멈춤)'}{' '}
+                    ' · Unavailable (paused until the service is reconnected)'}{' '}
                   <button
                     type="button"
                     disabled={busy || editing === session.id}
                     onClick={() => revoke(session, rule)}
                   >
-                    이 규칙 철회
+                    Revoke this rule
                   </button>
                 </li>
               ))}
@@ -382,17 +381,17 @@ export function SessionsPage() {
                 aria-expanded={editing === session.id}
                 onClick={() => setEditing(editing === session.id ? '' : session.id)}
               >
-                {editing === session.id ? '범위 편집 닫기' : '범위 편집'}
+                {editing === session.id ? 'Close scope editor' : 'Edit scope'}
               </button>
             )}{' '}
             {active && (
               <button type="button" disabled={busy} onClick={() => revoke(session)}>
-                세션 전체 철회
+                Revoke entire session
               </button>
             )}
             {editing === session.id && (
               <>
-                {!active && <p>범위를 저장하면 세션이 다시 활성화됩니다.</p>}
+                {!active && <p>Saving a scope reactivates the session.</p>}
                 <ScopePicker
                   key={editorKey(session)}
                   adapters={adapters}
@@ -401,7 +400,7 @@ export function SessionsPage() {
                   onSave={(rules) =>
                     mutate(`${sessionPath(session)}/rules`, { rules }, () => setEditing(''))
                   }
-                  saveLabel="범위 저장"
+                  saveLabel="Save scope"
                   disabled={busy}
                 />
               </>
@@ -418,7 +417,7 @@ function SignedCode({ token }: { token: string }) {
     <>
       <p>{SIGNED_HINT}</p>
       <p>
-        <code>{token}</code> <CopyButton key={token} value={token} label="세션 코드 복사" />
+        <code>{token}</code> <CopyButton key={token} value={token} label="Copy session code" />
       </p>
     </>
   );

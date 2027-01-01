@@ -85,7 +85,7 @@ restarting the server clears them.
   and receive HTTP 401 on `/mcp/p/` endpoints.
 - Create a signed session code (`scp_...`) in `/ui/sessions`. Pass it as the
   `session_token` tool argument on `/mcp`. The first OAuth client to use the code binds
-  the session to its client ID. If the client re-registers, use **클라이언트 연결 초기화**
+  the session to its client ID. If the client re-registers, use **Reset client binding**
   to let the next client claim the binding. Revoking the session also clears the binding.
   Keep codes private. Existing codes stay valid across rotation while their signing key
   remains in `VAULT_PREVIOUS_KEYS`.
@@ -172,7 +172,7 @@ project. ScopeMCP connects to the official Drive MCP server at
    # GOOGLE_CLOUD_PROJECT=my-project-id
    ```
 
-6. In the dashboard, select **연결** next to Google Drive.
+6. In the dashboard, select **Connect** next to Google Drive.
 
 | Variable               | Purpose                                                                                                                  |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------ |
@@ -187,10 +187,10 @@ When Google Drive is not configured or not usable:
   one of the pair is set, or a value is invalid, ScopeMCP does not start and reports an error.
 - While Google Drive is not configured, ScopeMCP blocks every Google Drive operation and
   sends no request to Google, even if earlier Drive credentials remain in SQLite. The
-  dashboard shows **서버 설정 필요**, disables **연결**, and shows the variables and the exact
-  callback URL.
-- The Drive grants of an unconfigured or inactive Drive connection (for example, **다시
-  로그인 필요**) become dormant. They stay stored, but MCP clients never see them in
+  dashboard shows **Server setup required**, disables **Connect**, and shows the variables
+  and the exact callback URL.
+- The Drive grants of an unconfigured or inactive Drive connection (for example,
+  **Reauthorization required**) become dormant. They stay stored, but MCP clients never see them in
   `scope_status`, `tools/list` or `tools/call`, and they do not unmask Drive links in Notion
   content. When you edit other services in the web UI, you can keep dormant grants unchanged
   or remove them. You cannot add Drive grants until Drive is configured and active again.
@@ -241,7 +241,7 @@ together, up to 100 rules in total.
   the rules and pending approvals of that service.
 - **Host conversations.** Edit a Claude or ChatGPT conversation through a new `scope_setup`
   link. Edit Profile URLs and signed sessions in `/ui/sessions`. To remove the last rule, use
-  **이 규칙 철회** or **세션 전체 철회**. An empty save is rejected.
+  **Revoke this rule** or **Revoke entire session**. An empty save is rejected.
 - **Expansion.** `scope_request_expansion` takes `{ adapterId, selector, reason }` with one
   flat schema for every active service. A person approves the request in the web UI, and
   ScopeMCP verifies a Drive target live at approval. An MCP client cannot approve its own

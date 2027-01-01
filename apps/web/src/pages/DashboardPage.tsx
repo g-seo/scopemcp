@@ -6,10 +6,10 @@ type Session = { user: { email: string }; csrfToken: string };
 type Status = GatewayStatus;
 
 const adapterStatusLabels: Record<string, string> = {
-  active: '연결됨',
-  not_connected: '연결 안 됨',
-  not_configured: '서버 설정 필요',
-  reauth_required: '다시 로그인 필요',
+  active: 'Connected',
+  not_connected: 'Not connected',
+  not_configured: 'Server setup required',
+  reauth_required: 'Reauthorization required',
 };
 
 /** The exact OAuth redirect URI to register for the operator's Google Cloud OAuth client. */
@@ -30,22 +30,22 @@ function AdapterNotice({
 }) {
   if (!adapter.configured) {
     if (adapter.id !== 'gdrive') {
-      return <p>서버에서 이 서비스를 설정해야 연결할 수 있습니다.</p>;
+      return <p>The server must configure this service before you can connect it.</p>;
     }
     return (
       <div>
         <p>
-          Google Drive를 연결하려면 서버 운영자가 개인 Google Cloud OAuth 클라이언트를 만들고 서버
-          환경 변수 <code>GOOGLE_CLIENT_ID</code>와 <code>GOOGLE_CLIENT_SECRET</code>을 함께 설정한
-          뒤 서버를 다시 시작해야 합니다.
+          To connect Google Drive, create a Google Cloud OAuth client, set both{' '}
+          <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> on the server, and
+          restart the server.
         </p>
         <p>
-          OAuth 클라이언트의 승인된 리디렉션 URI에는 다음 주소를 그대로 등록하세요.{' '}
-          <code>{googleCallbackUrl(publicBaseUrl)}</code>
+          In the OAuth client settings, add this callback URL exactly as shown to the list of
+          authorized redirect URIs. <code>{googleCallbackUrl(publicBaseUrl)}</code>
         </p>
         <p>
-          설정 전에는 Google Drive 범위가 멈춰 있고 ScopeMCP는 Google에 요청을 보내지 않습니다.
-          Notion은 그대로 사용할 수 있습니다.
+          Until setup is complete, Google Drive scopes are paused and ScopeMCP sends no requests to
+          Google. Notion keeps working.
         </p>
       </div>
     );
@@ -54,8 +54,8 @@ function AdapterNotice({
   if (adapter.id === 'notion') {
     return (
       <p>
-        연결을 해제해도 Notion에는 연결이 남아 있습니다. Notion 설정 &gt; 연결에서 ScopeMCP를
-        제거하세요.
+        Disconnecting does not remove the connection in Notion. Remove ScopeMCP in Notion Settings
+        &gt; Connections.
       </p>
     );
   }
@@ -63,13 +63,14 @@ function AdapterNotice({
     return (
       <div>
         <p>
-          연결을 해제하거나 다른 Google 계정으로 다시 연결하면 이 사용자의 모든 Google Drive 범위와
-          대기 중인 Google Drive 승인 요청이 삭제됩니다. 같은 Google 계정으로 다시 연결하면 범위가
-          유지됩니다.
+          Disconnecting, or reconnecting with a different Google account, deletes all Google Drive
+          scopes and pending Google Drive approval requests for this user. Reconnecting with the
+          same Google account keeps its scopes.
         </p>
         <p>
-          ScopeMCP는 연결을 해제할 때 Google 토큰 철회를 시도합니다. Google 계정 관리 &gt; 보안 &gt;
-          타사 앱 및 서비스에서 남은 ScopeMCP 접근 권한을 확인하고 제거하세요.
+          ScopeMCP tries to revoke the Google token when you disconnect. Check and remove any
+          remaining ScopeMCP access in Google Account &gt; Security &gt; Third-party apps &amp;
+          services.
         </p>
       </div>
     );
@@ -80,7 +81,7 @@ function AdapterNotice({
 export function DashboardPage() {
   const [session, setSession] = useState<Session>();
   const [status, setStatus] = useState<Status>();
-  const [health, setHealth] = useState('확인 중');
+  const [health, setHealth] = useState('Checking');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -99,11 +100,11 @@ export function DashboardPage() {
         fetch('/healthz').catch(() => null),
         api<Status>('/api/status'),
       ]);
-      setHealth(healthResponse?.ok ? '정상' : '연결할 수 없음');
+      setHealth(healthResponse?.ok ? 'OK' : 'Unreachable');
       if (statusResponse.status !== 200) throw new Error();
       setStatus(statusResponse.data);
     }
-    load().catch(() => setError('게이트웨이 정보를 불러올 수 없습니다.'));
+    load().catch(() => setError('Cannot load gateway information.'));
   }, []);
 
   async function updateConnection(adapter: AdapterStatus, action: 'connect' | 'disconnect') {
@@ -130,11 +131,7 @@ export function DashboardPage() {
         setStatus(updated.data);
       }
     } catch {
-      setError(
-        action === 'connect'
-          ? '연결하지 못했습니다. 다시 시도하세요.'
-          : '연결을 해제하지 못했습니다.',
-      );
+      setError(action === 'connect' ? 'Could not connect. Try again.' : 'Could not disconnect.');
     } finally {
       setBusy(false);
     }
@@ -147,9 +144,9 @@ export function DashboardPage() {
     try {
       const { status } = await api('/api/logout', { method: 'POST', csrfToken: session.csrfToken });
       if (status === 200 || status === 401) window.location.assign('/ui/login');
-      else setError('로그아웃할 수 없습니다.');
+      else setError('Could not sign out.');
     } catch {
-      setError('서버에 연결할 수 없습니다.');
+      setError('Cannot reach the server.');
     } finally {
       setBusy(false);
     }
@@ -159,47 +156,47 @@ export function DashboardPage() {
   return (
     <main>
       <h1>ScopeMCP</h1>
-      {query.has('connected') && <p role="status">연결되었습니다.</p>}
-      {query.has('connect_error') && <p role="alert">연결하지 못했습니다. 다시 시도하세요.</p>}
+      {query.has('connected') && <p role="status">Connected.</p>}
+      {query.has('connect_error') && <p role="alert">Could not connect. Try again.</p>}
       {error && <p role="alert">{error}</p>}
-      {!session && !error && <p role="status">확인 중</p>}
+      {!session && !error && <p role="status">Checking</p>}
       {session && (
         <>
           <p>
             {session.user.email}{' '}
             <button type="button" disabled={busy} onClick={logout}>
-              로그아웃
+              Sign out
             </button>
           </p>
-          <p>게이트웨이 상태 {health}</p>
+          <p>Gateway status {health}</p>
         </>
       )}
       {status && (
         <>
-          <h2>MCP 연결 주소</h2>
+          <h2>MCP connection URL</h2>
           <p>
             <code>{status.mcpUrl}</code>
           </p>
-          <p>Claude 또는 ChatGPT의 사용자 지정 커넥터에 이 주소를 입력하세요.</p>
+          <p>Enter this URL as a custom connector in Claude or ChatGPT.</p>
           <p>
-            대화 정보를 보내지 않는 클라이언트는 대화별 범위 화면에서 프로파일 URL이나 서명 세션
-            코드를 만드세요.
+            For clients that do not send conversation information, create a Profile URL or a signed
+            session code on the Conversation scopes page.
           </p>
           <OnboardingChecklist />
-          <nav aria-label="범위 관리">
+          <nav aria-label="Scope management">
             <ul>
               <li>
-                <a href="/ui/approvals">승인 요청</a>
+                <a href="/ui/approvals">Approval requests</a>
               </li>
               <li>
-                <a href="/ui/sessions">대화별 범위 · 프로파일 URL · 서명 세션</a>
+                <a href="/ui/sessions">Conversation scopes · Profile URL · Signed sessions</a>
               </li>
               <li>
-                <a href="/ui/audit">감사 로그</a>
+                <a href="/ui/audit">Audit log</a>
               </li>
             </ul>
           </nav>
-          <h2>서비스 연결</h2>
+          <h2>Service connections</h2>
           <ul>
             {status.adapters.map((adapter) => (
               <li key={adapter.id}>
@@ -209,7 +206,7 @@ export function DashboardPage() {
                   disabled={busy || !adapter.configured}
                   onClick={() => updateConnection(adapter, 'connect')}
                 >
-                  {connected(adapter) ? '다시 연결' : '연결'}
+                  {connected(adapter) ? 'Reconnect' : 'Connect'}
                 </button>
                 {connected(adapter) && (
                   <>
@@ -219,7 +216,7 @@ export function DashboardPage() {
                       disabled={busy}
                       onClick={() => updateConnection(adapter, 'disconnect')}
                     >
-                      연결 해제
+                      Disconnect
                     </button>
                   </>
                 )}

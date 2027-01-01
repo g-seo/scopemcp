@@ -32,7 +32,7 @@ export function AuditPage() {
     }
     load()
       .catch(() => {
-        if (current) setError('감사 로그를 불러올 수 없습니다.');
+        if (current) setError('Cannot load the audit log.');
       })
       .finally(() => {
         if (current) setBusy(false);
@@ -59,43 +59,50 @@ export function AuditPage() {
   return (
     <main>
       <p>
-        <a href="/ui/">대시보드</a>
+        <a href="/ui/">Dashboard</a>
       </p>
-      <h1>감사 로그</h1>
+      <h1>Audit log</h1>
       <form onSubmit={applyFilter}>
         <label>
-          대화 ID <input name="sessionId" maxLength={128} />
+          Conversation ID <input name="sessionId" maxLength={128} />
         </label>{' '}
         <label>
-          결정{' '}
+          Decision{' '}
           <select name="decision">
-            <option value="">전체</option>
+            <option value="">All</option>
             {decisions.map((decision) => (
               <option key={decision}>{decision}</option>
             ))}
           </select>
         </label>{' '}
         <label>
-          어댑터 <input name="adapterId" maxLength={128} />
+          Adapter <input name="adapterId" maxLength={128} />
         </label>{' '}
         <button type="submit" disabled={busy}>
-          조회
+          Search
         </button>
       </form>
-      {busy && <p role="status">불러오는 중</p>}
+      {busy && <p role="status">Loading</p>}
       {error && <p role="alert">{error}</p>}
       {entries &&
         (entries.length ? (
           <table>
             <thead>
               <tr>
-                {['시간', '대화 ID', '어댑터', '도구', '작업', '대상 ID', '결정', '사유 코드'].map(
-                  (label) => (
-                    <th key={label} scope="col">
-                      {label}
-                    </th>
-                  ),
-                )}
+                {[
+                  'Time',
+                  'Conversation ID',
+                  'Adapter',
+                  'Tool',
+                  'Action',
+                  'Target ID',
+                  'Decision',
+                  'Reason code',
+                ].map((label) => (
+                  <th key={label} scope="col">
+                    {label}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
@@ -114,7 +121,7 @@ export function AuditPage() {
             </tbody>
           </table>
         ) : (
-          <p>조건에 맞는 감사 로그가 없습니다.</p>
+          <p>No audit log entries match the filters.</p>
         ))}
     </main>
   );

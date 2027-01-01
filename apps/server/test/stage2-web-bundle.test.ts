@@ -14,16 +14,16 @@ const CSRF = 'csrf-token-canary';
 const TICKET = 'ticket-canary-1';
 const PUBLIC_BASE_URL = 'https://scopemcp.example.com';
 const DRIVE_WARNING =
-  'Claude와 ChatGPT 설정에서 Google Drive 내장 커넥터를 끄세요. 내장 커넥터는 ScopeMCP 범위를 거치지 않습니다.';
+  'Turn off the built-in Google Drive connector in Claude and ChatGPT settings. Built-in connectors bypass ScopeMCP scopes.';
 const NOTION_WARNING =
-  'Claude와 ChatGPT 설정에서 Notion 내장 커넥터를 끄세요. 내장 커넥터는 ScopeMCP 범위를 거치지 않습니다.';
+  'Turn off the built-in Notion connector in Claude and ChatGPT settings. Built-in connectors bypass ScopeMCP scopes.';
 const SLUG_TAKEN =
-  '이미 사용 중인 슬러그입니다. 철회된 프로파일이라면 아래 목록에서 범위 편집으로 다시 활성화하세요.';
+  'This slug is already in use. If the profile was revoked, reactivate it with Edit scope in the list below.';
 const INVALID_SLUG =
-  '슬러그는 영문 소문자, 숫자, 하이픈만 쓸 수 있습니다. 처음과 끝에는 영문 소문자 또는 숫자를 쓰세요.';
+  'A slug can contain only lowercase letters, digits, and hyphens, and must start and end with a lowercase letter or digit.';
 
 const RESOURCE_UNVERIFIED =
-  'Google Drive에서 대상 항목을 확인할 수 없어 승인하지 못했습니다. 휴지통에 있거나 바로가기이거나 접근할 수 없는 항목일 수 있습니다. 요청은 아직 대기 중입니다.';
+  'The target item could not be verified in Google Drive, so the request was not approved. It may be in the trash, a shortcut, or inaccessible. The request is still pending.';
 
 // Notion IDs are UUIDs. Drive IDs are case-sensitive, and one is identical to a Notion ID.
 const NOTION_ROOT = '11111111-1111-4111-8111-111111111111';
@@ -200,7 +200,7 @@ const fieldset = (scope: ParentNode, legend: string) => {
   if (match.length !== 1) throw new Error(`Expected one fieldset ${legend}`);
   return match[0] as HTMLFieldSetElement;
 };
-const selected = (scope: ParentNode) => fieldset(scope, '선택한 범위');
+const selected = (scope: ParentNode) => fieldset(scope, 'Selected scopes');
 const selectedItems = (scope: ParentNode) => findAll<HTMLLIElement>(selected(scope), 'li');
 
 /** Ticks the selection checkbox of the tree node with this title. */
@@ -269,7 +269,7 @@ describe('built bundle', () => {
     'GOOGLE_CLIENT_ID',
     'GOOGLE_CLIENT_SECRET',
     '/api/adapters/gdrive/callback',
-    'Google Drive 주소 또는 ID',
+    'Google Drive URL or ID',
     '/api/bind/browse',
     '/api/sessions/browse',
     RESOURCE_UNVERIFIED,
@@ -279,8 +279,8 @@ describe('built bundle', () => {
 
   it.each([
     'scopemcp.onboarding.v2',
-    '이 대화에서 읽을 Notion 문서',
-    '대시보드에서 Notion을 먼저 연결하세요.',
+    'Notion pages to read in this conversation',
+    'Connect Notion in the dashboard first.',
   ])('omits obsolete %s', (value) => {
     expect(bundle).not.toContain(value);
   });
@@ -302,21 +302,21 @@ describe('DashboardPage', () => {
     serveDashboard([notion(), gdrive('not_configured')]);
     await mount('/ui/');
     const item = driveItem();
-    expect(item.textContent).toContain('Google Drive · 서버 설정 필요');
+    expect(item.textContent).toContain('Google Drive · Server setup required');
     expect(item.textContent).toContain('GOOGLE_CLIENT_ID');
     expect(item.textContent).toContain('GOOGLE_CLIENT_SECRET');
     expect(find(item, 'code', 'callback').textContent).toBe(
       `${PUBLIC_BASE_URL}/api/adapters/gdrive/callback`,
     );
-    const connect = button(item, '연결');
+    const connect = button(item, 'Connect');
     expect(connect.disabled).toBe(true);
-    expect(findAll(item, 'button', '연결 해제')).toEqual([]);
+    expect(findAll(item, 'button', 'Disconnect')).toEqual([]);
     await click(connect);
     expect(calls.filter(({ method }) => method === 'POST')).toEqual([]);
     // Notion is unaffected and keeps its own notice.
-    expect(button(notionItem(), '다시 연결').disabled).toBe(false);
-    expect(notionItem().textContent).toContain('Notion 설정 > 연결에서 ScopeMCP를 제거하세요.');
-    expect(item.textContent).not.toContain('Google 계정 관리');
+    expect(button(notionItem(), 'Reconnect').disabled).toBe(false);
+    expect(notionItem().textContent).toContain('Notion Settings > Connections');
+    expect(item.textContent).not.toContain('Google Account');
   });
 
   it('shows the Google account notice when connected and refreshes status after disconnect', async () => {
@@ -328,21 +328,23 @@ describe('DashboardPage', () => {
       },
     });
     await mount('/ui/?connected=gdrive');
-    expect(find(container, 'p[role="status"]').textContent).toBe('연결되었습니다.');
+    expect(find(container, 'p[role="status"]').textContent).toBe('Connected.');
     let item = driveItem();
-    expect(item.textContent).toContain('Google Drive · 연결됨');
-    expect(item.textContent).toContain('다른 Google 계정으로 다시 연결하면');
-    expect(item.textContent).toContain('같은 Google 계정으로 다시 연결하면 범위가');
-    expect(item.textContent).toContain('Google 계정 관리 > 보안 > 타사 앱 및 서비스');
+    expect(item.textContent).toContain('Google Drive · Connected');
+    expect(item.textContent).toContain('with a different Google account');
+    expect(item.textContent).toContain(
+      'Reconnecting with the same Google account keeps its scopes',
+    );
+    expect(item.textContent).toContain('Google Account > Security > Third-party apps & services');
     expect(item.textContent).not.toContain('GOOGLE_CLIENT_ID');
 
-    await click(button(item, '연결 해제'));
+    await click(button(item, 'Disconnect'));
     expect(callsTo('POST', '/api/adapters/gdrive/disconnect')).toHaveLength(1);
     expect(callsTo('GET', '/api/status')).toHaveLength(2);
     item = driveItem();
-    expect(item.textContent).toContain('Google Drive · 연결 안 됨');
-    expect(item.textContent).not.toContain('Google 계정 관리');
-    expect(button(item, '연결').disabled).toBe(false);
+    expect(item.textContent).toContain('Google Drive · Not connected');
+    expect(item.textContent).not.toContain('Google Account');
+    expect(button(item, 'Connect').disabled).toBe(false);
     expect(window.location.search).toBe('');
   });
 
@@ -350,27 +352,29 @@ describe('DashboardPage', () => {
     serveDashboard([notion('not_connected'), gdrive('reauth_required')]);
     await mount('/ui/');
     const item = driveItem();
-    expect(item.textContent).toContain('Google Drive · 다시 로그인 필요');
-    expect(button(item, '다시 연결').disabled).toBe(false);
-    expect(button(item, '연결 해제').disabled).toBe(false);
-    expect(item.textContent).toContain('Google 계정 관리');
-    expect(findAll(notionItem(), 'button', '연결 해제')).toEqual([]);
+    expect(item.textContent).toContain('Google Drive · Reauthorization required');
+    expect(button(item, 'Reconnect').disabled).toBe(false);
+    expect(button(item, 'Disconnect').disabled).toBe(false);
+    expect(item.textContent).toContain('Google Account');
+    expect(findAll(notionItem(), 'button', 'Disconnect')).toEqual([]);
   });
 
   it('does not inherit a completed v2 checklist for the new Drive item', async () => {
     serveDashboard([notion(), gdrive()]);
     localStorage.setItem('scopemcp.onboarding.v2', '1111');
     await mount('/ui/');
-    const list = find<HTMLElement>(container, 'section', '보호 경계 체크리스트');
+    const list = find<HTMLElement>(container, 'section', 'Protection boundary checklist');
     const boxes = () => findAll<HTMLInputElement>(list, 'input[type="checkbox"]');
     const labels = findAll(list, 'label').map(({ textContent }) => textContent);
     expect(labels[0]).toBe(NOTION_WARNING);
     expect(labels[1]).toBe(DRIVE_WARNING);
     expect(labels).toHaveLength(5);
-    expect(labels.join('\n')).toContain('통합 검색');
-    expect(labels.join('\n')).toContain('교차 채팅 메모리');
-    expect(labels.join('\n')).toContain('ScopeMCP 사용자 지정 커넥터만 사용하세요.');
-    expect(list.textContent).toContain('이미 대화나 메모리에 나온 내용은 회수되지 않습니다.');
+    expect(labels.join('\n')).toContain('unified search');
+    expect(labels.join('\n')).toContain('cross-chat memory');
+    expect(labels.join('\n')).toContain('Use only the ScopeMCP custom connector.');
+    expect(list.textContent).toContain(
+      'Content already shown in a conversation or memory cannot be recalled.',
+    );
     expect(boxes().map(({ checked }) => checked)).toEqual([false, false, false, false, false]);
 
     await click(boxes()[1] as HTMLInputElement);
@@ -378,7 +382,7 @@ describe('DashboardPage', () => {
     expect(localStorage.getItem('scopemcp.onboarding.v2')).toBe('1111');
     await unmount();
     await mount('/ui/');
-    const remounted = find<HTMLElement>(container, 'section', '보호 경계 체크리스트');
+    const remounted = find<HTMLElement>(container, 'section', 'Protection boundary checklist');
     expect(
       findAll<HTMLInputElement>(remounted, 'input[type="checkbox"]').map(({ checked }) => checked),
     ).toEqual([false, true, false, false, false]);
@@ -417,32 +421,32 @@ describe('BindPage', () => {
   it('binds a Drive-only account, resolving My Drive to the concrete folder ID', async () => {
     serveBind([notion('not_connected'), gdrive()], []);
     browseReplies.set(`gdrive https://drive.google.com/drive/my-drive`, {
-      root: node(MY_DRIVE, 'folder', '내 드라이브', true),
+      root: node(MY_DRIVE, 'folder', 'My Drive', true),
       children: [node(CASE_A, 'file', 'Case A doc')],
     });
     serve({ 'POST /api/bind': { body: { ok: true, ruleCount: 1 } } });
     await mount(`/ui/bind?ticket=${TICKET}`);
-    expect(find(container, 'h1').textContent).toBe('이 대화에서 읽을 범위');
+    expect(find(container, 'h1').textContent).toBe('Scope for this conversation');
     const select = serviceSelect(container);
     expect(select.value).toBe('gdrive');
     expect([...select.options].map(({ value }) => value)).toEqual(['gdrive']);
-    expect(find(container, 'form label', 'Google Drive 주소 또는 ID')).toBeTruthy();
+    expect(find(container, 'form label', 'Google Drive URL or ID')).toBeTruthy();
 
     await browseFor(container, 'https://drive.google.com/drive/my-drive');
     expect(browseCalls()).toEqual([
       { ticket: TICKET, adapterId: 'gdrive', url: 'https://drive.google.com/drive/my-drive' },
     ]);
-    const tree = fieldset(container, '읽을 파일과 폴더 선택');
+    const tree = fieldset(container, 'Select files and folders to read');
     // A Drive file offers no descendant widening; a folder does.
-    expect(findAll(find(tree, 'li', 'Case A doc'), 'label', '하위 항목 포함')).toEqual([]);
-    await pick(container, '읽을 파일과 폴더 선택', '내 드라이브', '하위 항목 포함');
-    await click(button(selected(container), '범위 저장'));
+    expect(findAll(find(tree, 'li', 'Case A doc'), 'label', 'Include contents')).toEqual([]);
+    await pick(container, 'Select files and folders to read', 'My Drive', 'Include contents');
+    await click(button(selected(container), 'Save scope'));
     expect(saves()).toEqual([
-      { ticket: TICKET, rules: [rule('gdrive', MY_DRIVE, 'folder', true, '내 드라이브')] },
+      { ticket: TICKET, rules: [rule('gdrive', MY_DRIVE, 'folder', true, 'My Drive')] },
     ]);
     expect(JSON.stringify(saves())).not.toContain('"root"');
     expect(find(container, 'p[role="status"]').textContent).toBe(
-      '문서 범위를 저장했습니다. Claude 또는 ChatGPT 대화로 돌아가세요.',
+      'Scope saved. Return to your Claude or ChatGPT conversation.',
     );
   });
 
@@ -496,24 +500,28 @@ describe('BindPage', () => {
 
     // Notion: browse, drill down and back.
     await browseFor(container, `https://www.notion.so/${NOTION_ROOT}`);
-    await click(button(fieldset(container, '읽을 문서 선택'), '하위 페이지 보기'));
-    await pick(container, '읽을 문서 선택', 'Notion grandchild');
-    await click(button(fieldset(container, '읽을 문서 선택'), '상위 페이지로'));
-    await pick(container, '읽을 문서 선택', 'Notion child', '하위 페이지 포함');
+    await click(button(fieldset(container, 'Select pages to read'), 'Show subpages'));
+    await pick(container, 'Select pages to read', 'Notion grandchild');
+    await click(button(fieldset(container, 'Select pages to read'), 'Back to parent page'));
+    await pick(container, 'Select pages to read', 'Notion child', 'Include subpages');
 
     // Drive: switching keeps every selection but resets the browse input and tree.
     find<HTMLInputElement>(container, 'input[name="url"]').value = 'leftover';
     await choose(serviceSelect(container), 'gdrive');
     expect(find<HTMLInputElement>(container, 'input[name="url"]').value).toBe('');
-    expect(findAll(container, 'legend', '읽을 문서 선택')).toEqual([]);
+    expect(findAll(container, 'legend', 'Select pages to read')).toEqual([]);
     expect(selectedItems(container)).toHaveLength(4);
     await browseFor(container, DRIVE_FOLDER);
-    await pick(container, '읽을 파일과 폴더 선택', 'Upper case doc');
-    await pick(container, '읽을 파일과 폴더 선택', 'Lower case doc');
-    await click(button(fieldset(container, '읽을 파일과 폴더 선택'), '하위 항목 보기'));
-    await pick(container, '읽을 파일과 폴더 선택', 'Same ID as Notion child');
-    await click(button(fieldset(container, '읽을 파일과 폴더 선택'), '상위 폴더로'));
-    expect(find(fieldset(container, '읽을 파일과 폴더 선택'), 'li', 'Projects')).toBeTruthy();
+    await pick(container, 'Select files and folders to read', 'Upper case doc');
+    await pick(container, 'Select files and folders to read', 'Lower case doc');
+    await click(button(fieldset(container, 'Select files and folders to read'), 'Show contents'));
+    await pick(container, 'Select files and folders to read', 'Same ID as Notion child');
+    await click(
+      button(fieldset(container, 'Select files and folders to read'), 'Back to parent folder'),
+    );
+    expect(
+      find(fieldset(container, 'Select files and folders to read'), 'li', 'Projects'),
+    ).toBeTruthy();
 
     expect(browseCalls()).toEqual([
       { ticket: TICKET, adapterId: 'notion', url: `https://www.notion.so/${NOTION_ROOT}` },
@@ -527,7 +535,7 @@ describe('BindPage', () => {
     expect(findAll(selected(container), 'code', SHARED_ID)).toHaveLength(2);
     expect(findAll(selected(container), 'code', CASE_A)).toHaveLength(1);
     expect(findAll(selected(container), 'code', CASE_B)).toHaveLength(1);
-    await click(button(find(selected(container), 'li', 'Notion grandchild'), '제거'));
+    await click(button(find(selected(container), 'li', 'Notion grandchild'), 'Remove'));
     expect(findAll(selected(container), 'code', SHARED_ID)).toHaveLength(2);
 
     const expected = {
@@ -542,14 +550,14 @@ describe('BindPage', () => {
       ],
     };
     // A failed save keeps every selection; the retry sends the identical single payload.
-    await click(button(selected(container), '범위 저장'));
+    await click(button(selected(container), 'Save scope'));
     expect(find(container, 'p[role="alert"]').textContent).toContain(
-      'Google Drive에서 확인할 수 없는 항목',
+      'Some Google Drive items cannot be verified',
     );
     expect(selectedItems(container)).toHaveLength(6);
-    await click(button(selected(container), '범위 저장'));
+    await click(button(selected(container), 'Save scope'));
     expect(saves()).toEqual([expected, expected]);
-    expect(find(container, 'p[role="status"]').textContent).toContain('문서 범위를 저장했습니다.');
+    expect(find(container, 'p[role="status"]').textContent).toContain('Scope saved.');
   });
 
   it.each(['not_configured', 'reauth_required'])(
@@ -571,22 +579,24 @@ describe('BindPage', () => {
       await mount(`/ui/bind?ticket=${TICKET}`);
       // Drive cannot be browsed while dormant.
       expect([...serviceSelect(container).options].map(({ value }) => value)).toEqual(['notion']);
-      const dormant = findAll(selected(container), 'li', '사용할 수 없음');
+      const dormant = findAll(selected(container), 'li', 'Unavailable');
       expect(dormant).toHaveLength(2);
       for (const item of dormant) {
-        expect(item.textContent).toContain('이 서비스를 지금 사용할 수 없어 범위가 멈춰 있습니다.');
+        expect(item.textContent).toContain(
+          'This service cannot be used right now, so its scopes are paused.',
+        );
         expect(findAll(item, 'input')).toEqual([]);
       }
       // An empty stored label renders a fallback but is saved unchanged.
       expect(find(selected(container), 'li', DORMANT_FILE).textContent).toContain(
         `Google Drive · ${DORMANT_FILE}`,
       );
-      await click(button(find(selected(container), 'li', 'Dormant folder'), '제거'));
+      await click(button(find(selected(container), 'li', 'Dormant folder'), 'Remove'));
       await browseFor(container, NOTION_CHILD);
-      await pick(container, '읽을 문서 선택', 'Notion child');
+      await pick(container, 'Select pages to read', 'Notion child');
       const notionRoot = find(selected(container), 'li', 'Notion root');
-      await click(find(find(notionRoot, 'label', '하위 페이지 포함'), 'input'));
-      await click(button(selected(container), '범위 저장'));
+      await click(find(find(notionRoot, 'label', 'Include subpages'), 'input'));
+      await click(button(selected(container), 'Save scope'));
       expect(saves()).toEqual([
         {
           ticket: TICKET,
@@ -608,23 +618,23 @@ describe('BindPage', () => {
     );
     await mount(`/ui/bind?ticket=${TICKET}`);
     expect(
-      find(container, 'a', '대시보드에서 Notion이나 Google Drive를 먼저 연결하세요.'),
+      find(container, 'a', 'Connect Notion or Google Drive in the dashboard first.'),
     ).toBeTruthy();
     expect(findAll(container, 'select')).toEqual([]);
     expect(selectedItems(container).map(({ textContent }) => textContent)).toEqual([
       expect.stringContaining('Google Drive · Dormant file'),
     ]);
-    await click(button(find(selected(container), 'li', 'Dormant file'), '제거'));
+    await click(button(find(selected(container), 'li', 'Dormant file'), 'Remove'));
     // An empty replacement cannot be saved.
-    expect(button(selected(container), '범위 저장').disabled).toBe(true);
-    expect(selected(container).textContent).toContain('세션 전체 철회');
+    expect(button(selected(container), 'Save scope').disabled).toBe(true);
+    expect(selected(container).textContent).toContain('Revoke entire session');
   });
 
   it('reports an unusable ticket', async () => {
     serve({ [`GET /api/bind?ticket=${TICKET}`]: { status: 410, body: { error: 'ticket_used' } } });
     await mount(`/ui/bind?ticket=${TICKET}`);
     expect(find(container, 'p[role="alert"]').textContent).toBe(
-      '이 링크를 사용할 수 없습니다. Claude 또는 ChatGPT에서 새 설정 링크를 요청하세요.',
+      'This link cannot be used. Request a new setup link in Claude or ChatGPT.',
     );
     expect(findAll(container, 'fieldset')).toEqual([]);
   });
@@ -681,11 +691,11 @@ describe('SessionsPage', () => {
 
   async function pickMixed(scope: HTMLElement) {
     await browseFor(scope, NOTION_ROOT);
-    await pick(scope, '읽을 문서 선택', 'Notion root', '하위 페이지 포함');
+    await pick(scope, 'Select pages to read', 'Notion root', 'Include subpages');
     await choose(serviceSelect(scope), 'gdrive');
     await browseFor(scope, DRIVE_FOLDER);
-    await pick(scope, '읽을 파일과 폴더 선택', 'Projects', '하위 항목 포함');
-    await pick(scope, '읽을 파일과 폴더 선택', 'Upper case doc');
+    await pick(scope, 'Select files and folders to read', 'Projects', 'Include contents');
+    await pick(scope, 'Select files and folders to read', 'Upper case doc');
   }
   const mixedRules = [
     rule('notion', NOTION_ROOT, 'page', true, 'Notion root'),
@@ -710,27 +720,27 @@ describe('SessionsPage', () => {
     ];
     serve({ 'POST /api/profiles': () => replies.shift() as Reply });
     await mount('/ui/sessions');
-    const profile = section('프로파일 URL 만들기');
+    const profile = section('Create Profile URL');
     const [slugInput, labelInput] = findAll<HTMLInputElement>(profile, 'label > input');
     if (!slugInput || !labelInput) throw new Error('Missing profile inputs');
     await pickMixed(profile);
 
     await type(slugInput, 'Bad Slug');
-    await click(button(profile, '프로파일 URL 만들기'));
+    await click(button(profile, 'Create Profile URL'));
     expect(find(container, 'p[role="alert"]').textContent).toBe(INVALID_SLUG);
     expect(callsTo('POST', '/api/profiles')).toEqual([]);
 
     await type(slugInput, 'team-a');
     await type(labelInput, '  Team  ');
-    await click(button(profile, '프로파일 URL 만들기'));
+    await click(button(profile, 'Create Profile URL'));
     expect(find(container, 'p[role="alert"]').textContent).toBe(SLUG_TAKEN);
-    await click(button(profile, '프로파일 URL 만들기'));
+    await click(button(profile, 'Create Profile URL'));
     const alert = find(container, 'p[role="alert"]').textContent;
     expect(alert).not.toBe(SLUG_TAKEN);
-    expect(alert).toContain('서비스 연결 상태가 바뀌어');
+    expect(alert).toContain('A service connection changed');
     expect(selectedItems(profile)).toHaveLength(3);
 
-    await click(button(profile, '프로파일 URL 만들기'));
+    await click(button(profile, 'Create Profile URL'));
     const body = { slug: 'team-a', label: 'Team', rules: mixedRules };
     expect(callsTo('POST', '/api/profiles').map((call) => call.body)).toEqual([body, body, body]);
     expect(find(profile, 'code').textContent).toBe(`${PUBLIC_BASE_URL}/mcp/p/team-a`);
@@ -749,15 +759,15 @@ describe('SessionsPage', () => {
       },
     });
     await mount('/ui/sessions');
-    const signed = section('서명 세션 만들기');
+    const signed = section('Create signed session');
     await pickMixed(signed);
-    await click(button(signed, '서명 세션 만들기'));
+    await click(button(signed, 'Create signed session'));
     expect(callsTo('POST', '/api/signed-sessions').map((call) => call.body)).toEqual([
       { rules: mixedRules },
     ]);
     expect(find(signed, 'code').textContent).toBe('scp_s1_token');
     // Selections made in one creation form never leak into the other.
-    expect(findAll(section('프로파일 URL 만들기'), 'fieldset')).toEqual([]);
+    expect(findAll(section('Create Profile URL'), 'fieldset')).toEqual([]);
   });
 
   it.each(['not_configured', 'reauth_required'])(
@@ -806,17 +816,17 @@ describe('SessionsPage', () => {
       });
       await mount('/ui/sessions');
       const card = () => section('Profile one');
-      expect(card().textContent).toContain('철회된 프로파일입니다.');
-      expect(findAll(card(), 'li', '사용할 수 없음')).toHaveLength(2);
+      expect(card().textContent).toContain('This profile was revoked.');
+      expect(findAll(card(), 'li', 'Unavailable')).toHaveLength(2);
       // Host conversations are edited through their bind link.
       expect(section('Claude conversation').textContent).toContain('scope_setup');
-      expect(findAll(section('Claude conversation'), 'button', '범위 편집')).toEqual([]);
+      expect(findAll(section('Claude conversation'), 'button', 'Edit scope')).toEqual([]);
 
       // Open, then close, the signed editor: nothing carries over to the profile editor.
-      await click(button(section('Signed one'), '범위 편집'));
+      await click(button(section('Signed one'), 'Edit scope'));
       expect(selectedItems(section('Signed one'))).toHaveLength(1);
-      await click(button(section('Signed one'), '범위 편집 닫기'));
-      await click(button(card(), '범위 편집'));
+      await click(button(section('Signed one'), 'Close scope editor'));
+      await click(button(card(), 'Edit scope'));
       expect(findAll(section('Signed one'), 'fieldset')).toEqual([]);
       const items = selectedItems(card());
       expect(items).toHaveLength(3);
@@ -825,13 +835,13 @@ describe('SessionsPage', () => {
       );
       expect([...serviceSelect(card()).options].map(({ value }) => value)).toEqual(['notion']);
 
-      await click(button(find(selected(card()), 'li', 'Dormant folder'), '제거'));
-      await click(button(selected(card()), '범위 저장'));
+      await click(button(find(selected(card()), 'li', 'Dormant folder'), 'Remove'));
+      await click(button(selected(card()), 'Save scope'));
       expect(find(container, 'p[role="alert"]').textContent).toBe(
-        'Google Drive에 연결할 수 없습니다. 잠시 후 다시 저장하세요.',
+        'Cannot reach Google Drive. Save again in a moment.',
       );
       expect(selectedItems(card())).toHaveLength(2);
-      await click(button(selected(card()), '범위 저장'));
+      await click(button(selected(card()), 'Save scope'));
       const body = {
         rules: [
           rule('gdrive', DORMANT_FILE, 'file', false, ''),
@@ -846,11 +856,11 @@ describe('SessionsPage', () => {
       expect(findAll(card(), 'fieldset')).toEqual([]);
       expect(callsTo('GET', '/api/sessions')).toHaveLength(2);
       expect(callsTo('GET', '/api/status')).toHaveLength(2);
-      expect(card().textContent).toContain('활성');
+      expect(card().textContent).toContain('Active');
 
       // The signed editor sends only its own retained rule.
-      await click(button(section('Signed one'), '범위 편집'));
-      await click(button(selected(section('Signed one')), '범위 저장'));
+      await click(button(section('Signed one'), 'Edit scope'));
+      await click(button(selected(section('Signed one')), 'Save scope'));
       expect(callsTo('POST', '/api/sessions/signed-1/rules').map((call) => call.body)).toEqual([
         { rules: [rule('gdrive', CASE_B, 'file', false, 'Signed dormant')] },
       ]);
@@ -874,7 +884,7 @@ describe('SessionsPage', () => {
         return { body: { ok: true } };
       },
     });
-    return () => click(button(section('Reset trigger'), '클라이언트 연결 초기화'));
+    return () => click(button(section('Reset trigger'), 'Reset client binding'));
   }
 
   it('drops a browse tree once its service is no longer the chosen one after a reload', async () => {
@@ -897,9 +907,9 @@ describe('SessionsPage', () => {
       adapters = [notion(notionStatus), gdrive()];
     });
     await mount('/ui/sessions');
-    const profile = section('프로파일 URL 만들기');
+    const profile = section('Create Profile URL');
     await browseFor(profile, NOTION_ROOT);
-    expect(button(fieldset(profile, '읽을 문서 선택'), '하위 페이지 보기')).toBeTruthy();
+    expect(button(fieldset(profile, 'Select pages to read'), 'Show subpages')).toBeTruthy();
 
     // Notion needs reauthorization, so the picker falls back to Google Drive.
     await reset();
@@ -941,15 +951,15 @@ describe('SessionsPage', () => {
     serve({ 'POST /api/sessions/profile-2/rules': { body: { ok: true, ruleCount: 1 } } });
     await mount('/ui/sessions');
     const card = () => section('Profile two');
-    await click(button(card(), '범위 편집'));
+    await click(button(card(), 'Edit scope'));
     expect(selectedItems(card())).toHaveLength(2);
 
     await reset();
     const items = selectedItems(card());
     expect(items.map(({ textContent }) => textContent).join('\n')).not.toContain('Projects');
     const notionItem = find<HTMLLIElement>(selected(card()), 'li', 'Notion root');
-    await click(find(find(notionItem, 'label', '하위 페이지 포함'), 'input'));
-    await click(button(selected(card()), '범위 저장'));
+    await click(find(find(notionItem, 'label', 'Include subpages'), 'input'));
+    await click(button(selected(card()), 'Save scope'));
     expect(callsTo('POST', '/api/sessions/profile-2/rules').map((call) => call.body)).toEqual([
       { rules: [rule('notion', NOTION_ROOT, 'page', true, 'Notion root')] },
     ]);
@@ -973,9 +983,9 @@ describe('SessionsPage', () => {
       },
     });
     await mount('/ui/sessions');
-    await click(button(section('Signed two'), '이 규칙 철회'));
+    await click(button(section('Signed two'), 'Revoke this rule'));
     expect(callsTo('POST', '/api/sessions/signed-2/rules/r9/revoke')).toHaveLength(1);
-    expect(section('Signed two').textContent).toContain('문서 범위가 없습니다.');
+    expect(section('Signed two').textContent).toContain('No page scopes.');
   });
 });
 
@@ -998,16 +1008,16 @@ describe('ApprovalsPage', () => {
       [`POST ${path}/approve`]: { status: 409, body: { error } },
     });
     await mount('/ui/approvals/req-1');
-    await click(button(container, '승인'));
+    await click(button(container, 'Approve'));
   }
 
   it('keeps a Drive request pending with a dedicated message when it cannot be verified', async () => {
     await approveWithConflict('resource_unverified');
 
     expect(find(container, '[role="alert"]').textContent).toBe(RESOURCE_UNVERIFIED);
-    expect(find(container, '[role="status"]').textContent).toBe('승인 대기 중');
-    expect(button(container, '승인').disabled).toBe(false);
-    expect(button(container, '거부').disabled).toBe(false);
+    expect(find(container, '[role="status"]').textContent).toBe('Pending approval');
+    expect(button(container, 'Approve').disabled).toBe(false);
+    expect(button(container, 'Deny').disabled).toBe(false);
     const post = {
       method: 'POST',
       path: `${path}/approve`,
@@ -1015,14 +1025,14 @@ describe('ApprovalsPage', () => {
       csrf: CSRF,
     };
     expect(callsTo('POST', post.path)).toEqual([post]);
-    await click(button(container, '승인'));
+    await click(button(container, 'Approve'));
     expect(callsTo('POST', post.path)).toEqual([post, post]);
   });
 
   it('keeps the existing message for an approval that is already closed', async () => {
     await approveWithConflict('approval_closed');
     expect(find(container, '[role="alert"]').textContent).toBe(
-      '이미 처리되었거나 대화가 비활성 상태입니다.',
+      'This request was already handled, or the conversation is inactive.',
     );
   });
 });

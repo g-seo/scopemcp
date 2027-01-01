@@ -120,7 +120,10 @@ describe('OAuth server', () => {
     for (const headers of [undefined, { Authorization: `Bearer ${tokens.access_token}` }]) {
       const consent = await app.fetch(original, { headers });
       expect(consent.status).toBe(401);
-      expect(await consent.text()).toContain(`/ui/login?next=${encodeURIComponent(original)}`);
+      const page = await consent.text();
+      expect(page).toContain('<html lang="en">');
+      expect(page).toContain('Sign in to approve the connection.');
+      expect(page).toContain(`/ui/login?next=${encodeURIComponent(original)}`);
       expect((await app.fetch('/authorize/approve', form(approval, headers))).status).toBe(401);
     }
     expect(await app.db.$count(schema.oauthAuthorizationCodes)).toBe(initialCodes);
@@ -161,6 +164,11 @@ describe('OAuth server', () => {
     expect(response.headers.get('X-Frame-Options')).toBe('DENY');
     expect(response.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'");
     const consent = await response.text();
+    expect(consent).toContain('<html lang="en">');
+    expect(consent).toContain('<title>Approve ScopeMCP connection</title>');
+    expect(consent).toContain('is requesting a connection to ScopeMCP.');
+    expect(consent).toContain('value="approve">Approve</button>');
+    expect(consent).toContain('value="deny">Deny</button>');
     expect(consent).toContain('&lt;script&gt;bad&lt;/script&gt;');
     expect(consent).not.toContain('<script>');
     expect(consent).toContain(admin.csrfToken);
