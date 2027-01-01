@@ -10,11 +10,15 @@ import {
   makeApp,
   mcp,
   obtainTokens,
+  setupAdmin,
+  TEST_SETUP_CODE,
   TOOLS_LIST,
 } from './helpers.js';
 
 let dir: string;
-let gateway: { fetch: Fetcher; close(): Promise<void> } | undefined;
+let gateway:
+  | { fetch: Fetcher; close(): Promise<void>; db: ReturnType<typeof makeApp>['db'] }
+  | undefined;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'scopemcp-restart-'));
@@ -41,16 +45,18 @@ it.each(['HTTP', 'in-process'] as const)(
       databasePath: join(dir, 'scope.db'),
       webDist,
       publicBaseUrl: BASE,
+      setupCode: TEST_SETUP_CODE,
     };
 
     async function startGateway() {
       if (transport === 'HTTP') {
         const server = await startServer(config);
-        return { fetch: httpFetcher(server.url), close: server.close };
+        return { fetch: httpFetcher(server.url), close: server.close, db: server.db };
       }
       const app = makeApp({ dbPath: config.databasePath, publicBaseUrl: BASE, webDist });
       return {
         fetch: app.fetch,
+        db: app.db,
         close: async () => {
           app.db.$client.close();
         },
@@ -61,7 +67,7 @@ it.each(['HTTP', 'in-process'] as const)(
     const fetch = gateway.fetch;
     expect(await (await fetch('/healthz')).json()).toEqual({ status: 'ok' });
     expect(await (await fetch('/ui/')).text()).toContain('<title>ScopeMCP</title>');
-    const { tokens, client } = await obtainTokens(fetch);
+    const { tokens, client } = await obtainTokens(fetch, setupAdmin(gateway));
     const send = (body: unknown, headers?: RequestInit['headers']) =>
       mcp(fetch, tokens.access_token, body, headers);
 

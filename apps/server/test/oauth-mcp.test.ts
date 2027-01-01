@@ -61,7 +61,7 @@ describe('OAuth discovery and MCP authentication', () => {
   });
 
   it('discovers profile resources by syntax and enforces the endpoint resource on OAuth tokens', async () => {
-    const admin = await setupAdmin(app.fetch);
+    const admin = await setupAdmin(app);
     const exam = '/mcp/p/exam-prep';
     const metadata = '/.well-known/oauth-protected-resource';
     for (const path of [exam, '/mcp/p/missing-slug']) {
@@ -126,7 +126,7 @@ describe('OAuth discovery and MCP authentication', () => {
   });
 
   it('advertises explicit tool annotations with Notion connected', async () => {
-    const { tokens } = await obtainTokens(app.fetch);
+    const { tokens } = await obtainTokens(app.fetch, setupAdmin(app));
     const user = app.db.select().from(schema.users).get();
     if (!user) throw new Error('Missing admin');
     const endpoint = 'https://mcp.notion.com/mcp';
@@ -158,7 +158,7 @@ describe('OAuth discovery and MCP authentication', () => {
       if (kind === 'basic') headers.set('Authorization', 'Basic abc');
       else if (kind === 'garbage') headers.set('Authorization', 'Bearer garbage');
       else if (kind !== 'missing') {
-        const { tokens } = await obtainTokens(app.fetch);
+        const { tokens } = await obtainTokens(app.fetch, setupAdmin(app));
         const { oauthTokens } = schema;
         const condition = eq(oauthTokens.tokenHash, sha256Hex(tokens.access_token));
         if (kind === 'expired') now += ACCESS_TOKEN_TTL_MS + 1;
@@ -191,7 +191,7 @@ describe('OAuth discovery and MCP authentication', () => {
   );
 
   it('accepts a valid token and exposes protocol headers to browser clients', async () => {
-    const { tokens } = await obtainTokens(app.fetch);
+    const { tokens } = await obtainTokens(app.fetch, setupAdmin(app));
     expect((await mcp(app.fetch, tokens.access_token, TOOLS_LIST)).status).toBe(200);
     const preflight = await app.fetch('/mcp', {
       method: 'OPTIONS',

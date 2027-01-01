@@ -126,7 +126,7 @@ describe('MRTR gateway', () => {
     id = 0;
     mock = await startMockNotionUpstream({ http: false });
     app = open();
-    admin = await setupAdmin(app.fetch);
+    admin = await setupAdmin(app);
     seedNotion(app, mock, now);
     token = await access();
     await bind('A');

@@ -85,7 +85,7 @@ beforeEach(async () => {
   mock.toolResult = (name, args) =>
     workspace.toolResult(name, (args ?? {}) as Record<string, unknown>);
   app = makeApp({ notionMcpUrl: mock.mcpUrl, fetch: mock.fetch });
-  admin = await setupAdmin(app.fetch);
+  admin = await setupAdmin(app);
 });
 
 afterEach(async () => {
@@ -909,7 +909,7 @@ describe('registered MCP extensions', () => {
       uiResources: [card],
       mcpTools: [registered('ui_app_tool', appMeta), registered('ui_model_tool')],
     });
-    admin = await setupAdmin(app.fetch);
+    admin = await setupAdmin(app);
   });
 
   describe('AC-3 UI resources', () => {

@@ -81,7 +81,7 @@ beforeEach(async () => {
   mock.toolResult = (name, args) =>
     workspace.toolResult(name, (args ?? {}) as Record<string, unknown>);
   app = open();
-  admin = await setupAdmin(app.fetch);
+  admin = await setupAdmin(app);
   seedNotion(app, mock, now);
 });
 

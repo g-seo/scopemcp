@@ -228,7 +228,7 @@ beforeEach(() => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
   serve({
     'GET /api/session': {
-      body: { user: { id: 'u1', email: 'admin@example.com' }, csrfToken: CSRF },
+      body: { user: { id: 'u1', label: 'Signed in with Notion' }, csrfToken: CSRF },
     },
   });
 });
@@ -240,9 +240,9 @@ afterEach(async () => {
   vi.restoreAllMocks();
   window.history.replaceState(null, '', '/');
   expect(unexpected).toEqual([]);
-  // Every mutation carries the CSRF token.
   for (const call of calls.filter(({ method }) => method === 'POST')) {
-    expect(call.csrf, call.path).toBe(CSRF);
+    const beginsNotionAuth = ['/api/sign-in', '/api/setup'].includes(call.path);
+    expect(call.csrf, call.path).toBe(beginsNotionAuth ? null : CSRF);
   }
 });
 
@@ -286,6 +286,39 @@ describe('built bundle', () => {
   });
 });
 
+describe('Notion sign-in pages', () => {
+  const next = '/authorize?client_id=connector&state=one%20two';
+
+  it('starts Notion sign-in with the original consent request', async () => {
+    serve({
+      'GET /api/setup': { body: { required: false, link: false } },
+      'POST /api/sign-in': { status: 429, body: { error: 'rate_limited' } },
+    });
+    await mount(`/ui/login?next=${encodeURIComponent(next)}`);
+    await click(button(container, 'Sign in with Notion'));
+    expect(callsTo('POST', '/api/sign-in').map(({ body }) => body)).toEqual([{ next }]);
+    expect(container.textContent).toContain('Too many sign-in attempts. Try again later.');
+    expect(findAll(container, 'input')).toEqual([]);
+  });
+
+  it('submits the setup code and preserves the original consent request', async () => {
+    serve({
+      'GET /api/setup': { body: { required: true, link: true } },
+      'POST /api/setup': { status: 403, body: { error: 'invalid_setup_code' } },
+    });
+    await mount(`/ui/setup?next=${encodeURIComponent(next)}`);
+    expect(container.textContent).toContain('link your existing account and keep your data');
+    const field = find<HTMLInputElement>(container, 'input[name="setupCode"]');
+    expect(field.type).toBe('password');
+    await type(field, 'test-setup-code-41b8fa');
+    await click(button(container, 'Continue with Notion'));
+    expect(callsTo('POST', '/api/setup').map(({ body }) => body)).toEqual([
+      { setupCode: 'test-setup-code-41b8fa', next },
+    ]);
+    expect(container.textContent).toContain('The setup code is incorrect.');
+  });
+});
+
 // --- Dashboard and onboarding ----------------------------------------------------------------
 
 describe('DashboardPage', () => {
@@ -316,6 +349,9 @@ describe('DashboardPage', () => {
     // Notion is unaffected and keeps its own notice.
     expect(button(notionItem(), 'Reconnect').disabled).toBe(false);
     expect(notionItem().textContent).toContain('Notion Settings > Connections');
+    expect(notionItem().textContent).toContain('Signing in with Notion again reconnects Notion.');
+    expect(container.textContent).toContain('Signed in with Notion');
+    expect(container.textContent).not.toContain('@');
     expect(item.textContent).not.toContain('Google Account');
   });
 

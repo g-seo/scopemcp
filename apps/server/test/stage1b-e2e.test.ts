@@ -106,7 +106,7 @@ beforeEach(async () => {
   mock.toolResult = (name, args) =>
     workspace.toolResult(name, (args ?? {}) as Record<string, unknown>);
   app = open();
-  admin = await setupAdmin(app.fetch);
+  admin = await setupAdmin(app);
   const { seeded } = seedNotion(app, mock, now);
   auditCanaries = [
     ...documents.flatMap(({ title, body, highlight }) => [title, body, highlight]),

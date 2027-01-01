@@ -381,7 +381,7 @@ beforeEach(async () => {
     fetch: gatewayFetch,
     google: googleConfig(google),
   });
-  admin = await setupAdmin(app.fetch);
+  admin = await setupAdmin(app);
   const seeded = seedNotion(app, notion, now);
   userId = seeded.userId;
   expect(await connectDrive(app.fetch, admin, google, 'subject-admin')).toBe(

@@ -14,6 +14,7 @@ import type { Hono } from 'hono';
 import type { GatewayContext } from './app.js';
 import type { GoogleConfig } from './config.js';
 import { adapterConfigured, readHumanSession, requireHumanSession } from './control-plane.js';
+import { NotionOwnerMismatchError, notionPersonHash } from './notion-sign-in.js';
 
 const { approvalRequests, sessionScopeRules } = schema;
 
@@ -168,6 +169,13 @@ export function registerUpstreamRoutes(app: Hono, ctx: GatewayContext) {
         state: states[0],
         code: codes[0],
         iss: issuers[0],
+        ...(adapterId === 'notion' && {
+          verifyAccount: async (credentials) => {
+            if ((await notionPersonHash(ctx, credentials)) !== session.notionUserIdHash) {
+              throw new NotionOwnerMismatchError('Notion owner does not match');
+            }
+          },
+        }),
         // A different or unproven account loses every grant atomically with the new credential.
         ...(accountBound(ctx, adapterId) && {
           onAccountChanged: (tx: ConnectorTransaction) => {
@@ -177,8 +185,10 @@ export function registerUpstreamRoutes(app: Hono, ctx: GatewayContext) {
       });
       clearCaps(invalidated);
       return c.redirect(`/ui/?connected=${encodeURIComponent(adapterId)}`);
-    } catch {
-      return c.redirect(failure);
+    } catch (error) {
+      return c.redirect(
+        error instanceof NotionOwnerMismatchError ? `${failure}&reason=different_account` : failure,
+      );
     }
   });
 

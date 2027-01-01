@@ -11,7 +11,6 @@ import {
 import { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
 import { sha256Hex } from '../../server/src/security.js';
 import {
-  ADMIN,
   BASE,
   bindConversation,
   conversationCall,
@@ -21,7 +20,8 @@ import {
   json,
   mcp,
   obtainTokens,
-  setupAdmin,
+  signInWithNotion,
+  TEST_SETUP_CODE,
   TOOLS_LIST,
   type Tokens,
 } from '../../server/test/helpers.js';
@@ -67,7 +67,12 @@ it('serves Stage 1 over HTTP and preserves policy and signed bindings across a w
   const start = () =>
     startWrangler({
       persistTo,
-      vars: { PUBLIC_BASE_URL: BASE, NOTION_MCP_URL: mock.mcpUrl, VAULT_MASTER_KEY: vaultKey },
+      vars: {
+        PUBLIC_BASE_URL: BASE,
+        NOTION_MCP_URL: mock.mcpUrl,
+        VAULT_MASTER_KEY: vaultKey,
+        SETUP_CODE: TEST_SETUP_CODE,
+      },
     });
   let worker: Awaited<ReturnType<typeof start>> | undefined;
   try {
@@ -75,9 +80,14 @@ it('serves Stage 1 over HTTP and preserves policy and signed bindings across a w
     let fetch = httpFetcher(worker.url);
     const health = await fetch('/healthz');
     expect(health.status, (await health.text()) + worker.output()).toBe(200);
-    const admin = await setupAdmin(fetch);
-    const login = await fetch('/api/login', json(ADMIN));
-    expect(login.status).toBe(200);
+    const admin = await signInWithNotion(fetch, mock, {
+      setupCode: TEST_SETUP_CODE,
+      mockFetch: globalThis.fetch,
+    });
+    expect(admin.response.headers.get('Location')).toBe('/ui/');
+    expect(mock.counts.codeExchange).toBe(1);
+    expect(mock.counts.getSelf).toBe(1);
+    expect((await fetch('/api/login', json({}))).status).toBe(404);
 
     const connect = await fetch('/api/adapters/notion/connect', human(admin));
     expect(connect.status).toBe(200);
@@ -91,7 +101,7 @@ it('serves Stage 1 over HTTP and preserves policy and signed bindings across a w
     });
     expect(finish.status).toBe(302);
     expect(finish.headers.get('Location')).toBe('/ui/?connected=notion');
-    expect(mock.counts.codeExchange).toBe(1);
+    expect(mock.counts.codeExchange).toBe(2);
     mock.expireAccessTokens();
 
     const { client, tokens } = await obtainTokens(fetch, admin);
@@ -343,6 +353,26 @@ it('fails closed when the vault Worker secret is missing', async () => {
     const response = await fetch(`${worker.url}/healthz`);
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: 'server_misconfigured' });
+  } finally {
+    await worker?.stop();
+    rmSync(persistTo, { recursive: true, force: true });
+  }
+});
+
+it('serves health but refuses owner setup without SETUP_CODE', async () => {
+  const persistTo = mkdtempSync(join(tmpdir(), 'scopemcp-worker-setup-'));
+  let worker: Awaited<ReturnType<typeof startWrangler>> | undefined;
+  try {
+    worker = await startWrangler({
+      persistTo,
+      vars: { PUBLIC_BASE_URL: BASE, VAULT_MASTER_KEY: vaultKey },
+    });
+    const fetch = httpFetcher(worker.url);
+    expect((await fetch('/healthz')).status).toBe(200);
+    expect(await (await fetch('/api/setup')).json()).toEqual({ required: true, link: false });
+    const setup = await fetch('/api/setup', json({ setupCode: TEST_SETUP_CODE }));
+    expect(setup.status).toBe(503);
+    expect(await setup.json()).toEqual({ error: 'setup_code_not_configured' });
   } finally {
     await worker?.stop();
     rmSync(persistTo, { recursive: true, force: true });

@@ -81,7 +81,7 @@ describe('ChatGPT OAuth client authentication', () => {
 
   beforeEach(async () => {
     app = makeApp();
-    admin = await setupAdmin(app.fetch);
+    admin = await setupAdmin(app);
   });
 
   afterEach(() => app.db.$client.close());
@@ -259,7 +259,7 @@ it('isolates ChatGPT conversation scopes and denies ambiguous calls before side 
     workspace.toolResult(name, (args ?? {}) as Record<string, unknown>);
   const app = makeApp({ clock: () => now, notionMcpUrl: mock.mcpUrl, fetch: mock.fetch });
   try {
-    const admin = await setupAdmin(app.fetch);
+    const admin = await setupAdmin(app);
     seedNotion(app, mock, now);
     const mode = 'client_secret_post';
     const client = await registerChatGpt(app.fetch, mode);

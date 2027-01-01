@@ -63,7 +63,7 @@ it('isolates two conversations through scope setup, expansion, revocation, re-bi
     workspace.toolResult(name, (args ?? {}) as Record<string, unknown>);
   const app = makeApp({ clock: () => now, notionMcpUrl: mock.mcpUrl, fetch: mock.fetch });
   try {
-    const admin = await setupAdmin(app.fetch);
+    const admin = await setupAdmin(app);
     const { seeded, userId } = seedNotion(app, mock, now);
     const { tokens } = await obtainTokens(app.fetch, admin);
     const token = tokens.access_token;
@@ -315,7 +315,7 @@ it('clears only the affected conversation capabilities on rule revoke, re-bind a
     workspace.toolResult(name, (args ?? {}) as Record<string, unknown>);
   const app = makeApp({ clock: () => now, notionMcpUrl: mock.mcpUrl, fetch: mock.fetch });
   try {
-    const admin = await setupAdmin(app.fetch);
+    const admin = await setupAdmin(app);
     seedNotion(app, mock, now);
     const {
       tokens: { access_token: token },
@@ -388,7 +388,7 @@ it('preserves capability grants and clears across SQLite reopen', async () => {
   };
 
   try {
-    const admin = await setupAdmin(app.fetch);
+    const admin = await setupAdmin(app);
     seedNotion(app, mock, Date.now());
     const {
       tokens: { access_token: token },

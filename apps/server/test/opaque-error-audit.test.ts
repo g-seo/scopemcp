@@ -73,7 +73,7 @@ beforeEach(async () => {
   mock = await startMockNotionUpstream({ http: false });
   mock.toolResult = (name, args) => ws.toolResult(name, (args ?? {}) as Record<string, unknown>);
   app = makeApp({ clock: () => now, notionMcpUrl: mock.mcpUrl, fetch: mock.fetch });
-  admin = await setupAdmin(app.fetch);
+  admin = await setupAdmin(app);
   const user = app.db.select().from(schema.users).get();
   if (!user) throw new Error('Missing admin');
   seeded = mock.issueTokens('seed');

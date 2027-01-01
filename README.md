@@ -52,7 +52,14 @@ pnpm dev               # gateway on :3000, web UI on http://localhost:5173/ui/
 | `pnpm db:generate` | Create a migration after a change to the DB schema |
 
 To run the production build, use `pnpm build && pnpm start` and open http://127.0.0.1:3000.
-On first run, open `/ui/setup` to create the admin account. The MCP endpoint is
+On first run, open `/ui/setup`, enter your setup code, and select **Continue with Notion**.
+Use a Notion person account to set up the owner and connect Notion. Set `SETUP_CODE` to
+16 to 512 printable ASCII characters without whitespace, or use the random code printed in
+the Node startup console. On Workers, set `SETUP_CODE` as a Worker secret before setup.
+To upgrade a password-only installation, follow the same flow to link your existing owner
+and keep your data. After setup, use **Sign in with Notion**.
+
+The MCP endpoint is
 `${PUBLIC_BASE_URL}/mcp`, which defaults to `http://127.0.0.1:3000/mcp`. Set
 `PUBLIC_BASE_URL` to your public HTTPS origin for remote clients such as Claude and ChatGPT.
 To change the settings, copy [.env.example](.env.example) to `.env`.
@@ -68,9 +75,8 @@ allowlisted method, tool, grant and auth-method names, validated redirect hosts,
 SHA-256 prefixes of host session keys and `Mcp-Session-Id`. Unrecognized caller strings are
 logged as `unknown`.
 
-After 10 failed sign-ins for one email, or 200 failed sign-ins in total, within 15 minutes,
-`/api/login` returns HTTP 429 until the window passes. Lockouts are kept in memory, so
-restarting the server clears them.
+After 10 failed setup-code attempts within 15 minutes, `/api/setup` returns HTTP 429 until
+the window passes. SQLite retains the limit across restarts and clears failures after setup.
 
 ### Clients and sessions
 
@@ -111,7 +117,8 @@ refresh.
 
 Disconnecting Notion deletes the local credentials and requests token revocation when
 the upstream server advertises a revocation endpoint. Still remove ScopeMCP under
-Notion Settings > Connections.
+Notion Settings > Connections. Signing in with Notion again reconnects Notion.
+Dashboard reconnect requires the same Notion person account you use to sign in.
 
 `NOTION_MCP_URL` overrides `https://mcp.notion.com/mcp`, for example to use a local mock.
 `APPROVAL_TTL_SECONDS` sets how long a scope expansion request can be approved, from 60 to

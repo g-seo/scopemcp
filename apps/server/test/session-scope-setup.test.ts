@@ -1,17 +1,16 @@
-import { randomUUID } from 'node:crypto';
 import { schema } from '@scopemcp/core';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
 import { BIND_TICKET_TTL_MS } from '../src/bind.js';
-import { hashPassword, sha256Hex } from '../src/security.js';
+import { sha256Hex } from '../src/security.js';
 import {
   BASE,
   json,
+  loginOtherHuman,
   makeApp,
   mcp,
   obtainTokens,
-  sessionCookie,
   setupAdmin,
   TOOLS_LIST,
 } from './helpers.js';
@@ -37,7 +36,7 @@ beforeEach(async () => {
   mock = await startMockNotionUpstream({ http: false });
   now = Date.now();
   app = makeApp({ clock: () => now, notionMcpUrl: mock.mcpUrl, fetch: mock.fetch });
-  admin = await setupAdmin(app.fetch);
+  admin = await setupAdmin(app);
   const user = app.db.select().from(users).get();
   if (!user) throw new Error('Missing admin');
   const upstream = mock.issueTokens('seed');
@@ -64,22 +63,6 @@ afterEach(async () => {
   app.db.$client.close();
   await mock.close();
 });
-
-async function secondHuman(): Promise<Human> {
-  const email = 'other@example.com';
-  const password = 'another strong password';
-  app.db
-    .insert(users)
-    .values({ id: randomUUID(), email, passwordHash: await hashPassword(password), createdAt: now })
-    .run();
-  const response = await app.fetch('/api/login', json({ email, password }));
-  expect(response.status).toBe(200);
-  const cookie = sessionCookie(response);
-  const session = await app.fetch('/api/session', { headers: { Cookie: cookie } });
-  expect(session.status).toBe(200);
-  const { csrfToken } = (await session.json()) as { csrfToken: string };
-  return { cookie, csrfToken };
-}
 
 type ToolResult = {
   isError: boolean;
@@ -242,7 +225,7 @@ it('offers a fresh setup link for unbound, revoked, and empty scopes without inv
 });
 
 it('rejects expired, consumed, foreign and unknown tickets without modifying rows', async () => {
-  const other = await secondHuman();
+  const other = await loginOtherHuman(app);
   async function rejected(human: Human, ticket: string, status: number, error: string) {
     const before = snapshot();
     for (const response of [
