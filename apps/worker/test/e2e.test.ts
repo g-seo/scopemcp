@@ -105,6 +105,19 @@ it('serves Stage 1 over HTTP and preserves policy and signed bindings across a w
     expect(mock.counts.codeExchange).toBe(2);
     mock.expireAccessTokens();
 
+    const readOnboarding = async () => {
+      const response = await fetch('/api/onboarding', human(admin, { method: 'GET' }));
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      return response.json();
+    };
+    const onboarding = {
+      mcpUrl: `${BASE}/mcp`,
+      profileUrl: null,
+      steps: { signIn: true, connectClient: false, tryIt: false },
+    };
+    expect(await readOnboarding()).toEqual(onboarding);
+
     const { client, tokens } = await obtainTokens(fetch, admin);
     const refreshed = await fetch(
       '/token',
@@ -132,6 +145,10 @@ it('serves Stage 1 over HTTP and preserves policy and signed bindings across a w
       },
     });
 
+    expect(await readOnboarding()).toEqual({
+      ...onboarding,
+      steps: { ...onboarding.steps, connectClient: true },
+    });
     await bindConversation(fetch, token, admin, alpha, scopeRule(rootA, true).selector);
     await bindConversation(fetch, token, admin, beta, scopeRule(rootB, true).selector);
     const call = (conversation: string, tool: string, args: object) =>
@@ -372,6 +389,10 @@ it('serves Stage 1 over HTTP and preserves policy and signed bindings across a w
     worker = await start();
     fetch = httpFetcher(worker.url);
     expect(await readAudit()).toEqual(before);
+    expect(await readOnboarding()).toEqual({
+      ...onboarding,
+      steps: { signIn: true, connectClient: true, tryIt: true },
+    });
     await expectIsolation();
     expect((await fetchPage(beta, extra)).result).toEqual(opaque);
     await expectHoppingDenial();

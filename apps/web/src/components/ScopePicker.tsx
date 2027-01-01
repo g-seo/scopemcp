@@ -388,6 +388,7 @@ export function ScopePicker({
             </p>
           )}
           <button
+            className="primary"
             type="button"
             onClick={save}
             disabled={selected.size < 1 || selected.size > MAX_RULES}

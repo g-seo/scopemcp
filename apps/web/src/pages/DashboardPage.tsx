@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { type AdapterStatus, api, type GatewayStatus, type Session } from '../api.js';
+import { Onboarding } from '../components/Onboarding.js';
 import { OnboardingChecklist } from '../components/OnboardingChecklist.js';
 
 type Status = GatewayStatus;
@@ -85,6 +86,7 @@ export function DashboardPage() {
   const [health, setHealth] = useState('Checking');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [onboardingRevision, setOnboardingRevision] = useState(0);
 
   useEffect(() => {
     async function load() {
@@ -131,6 +133,7 @@ export function DashboardPage() {
         const updated = await api<Status>('/api/status');
         if (updated.status !== 200) throw new Error();
         setStatus(updated.data);
+        if (adapterId === 'notion') setOnboardingRevision((revision) => revision + 1);
       }
     } catch {
       setError(action === 'connect' ? 'Could not connect. Try again.' : 'Could not disconnect.');
@@ -177,6 +180,12 @@ export function DashboardPage() {
             </button>
           </p>
           <p>Gateway status {health}</p>
+          <Onboarding
+            key={onboardingRevision}
+            csrfToken={session.csrfToken}
+            checklist="link"
+            collapsible
+          />
         </>
       )}
       {status && (
@@ -190,9 +199,11 @@ export function DashboardPage() {
             For clients that do not send conversation information, create a Profile URL or a signed
             session code on the Conversation scopes page.
           </p>
-          <OnboardingChecklist />
           <nav aria-label="Scope management">
             <ul>
+              <li>
+                <a href="/ui/onboarding">Onboarding</a>
+              </li>
               <li>
                 <a href="/ui/approvals">Approval requests</a>
               </li>
@@ -205,7 +216,7 @@ export function DashboardPage() {
             </ul>
           </nav>
           <h2>Service connections</h2>
-          <ul>
+          <ul className="service-list">
             {status.adapters.map((adapter) => (
               <li key={adapter.id}>
                 {adapter.displayName} · {adapterStatusLabels[adapter.status] ?? adapter.status}{' '}
@@ -232,6 +243,7 @@ export function DashboardPage() {
               </li>
             ))}
           </ul>
+          <OnboardingChecklist />
         </>
       )}
     </main>

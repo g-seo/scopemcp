@@ -37,6 +37,7 @@ import {
   UI_EXTENSION_ID,
 } from './mcp-extensions.js';
 import { authenticateBearer, profileMetadataUrl, profileResource } from './oauth.js';
+import { recordOnboardingMilestone } from './onboarding.js';
 import {
   classifyProtocolVersion,
   classifyRpcMethod,
@@ -495,6 +496,9 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         });
       }
       case 'tools/list': {
+        if (request.params === undefined || params) {
+          recordOnboardingMilestone(ctx, token, 'tools_list');
+        }
         // Only configured and active adapters are advertised (D11).
         const active = adapterStatuses(ctx, token.userId)
           .filter(({ status }) => status === 'active')
@@ -540,6 +544,13 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         );
       }
       case 'tools/call': {
+        if (
+          typeof params?.name === 'string' &&
+          params.name.length > 0 &&
+          (params.arguments === undefined || asObject(params.arguments))
+        ) {
+          recordOnboardingMilestone(ctx, token, 'tools_call');
+        }
         const name = params?.name;
         const adapter = ctx.adapters
           .ids()

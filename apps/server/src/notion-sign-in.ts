@@ -14,6 +14,7 @@ import type { Context, Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { GatewayContext } from './app.js';
 import { insertHumanSession, readJson, setSessionCookie } from './control-plane.js';
+import { pageHead } from './page-style.js';
 import { constantTimeEqual, randomToken, sha256Hex } from './security.js';
 import { mcpEndpointFor } from './upstream.js';
 
@@ -106,9 +107,9 @@ function callbackError(c: Context, status: 400 | 403 | 409 | 502) {
     502: 'ScopeMCP could not verify your Notion sign-in.',
   }[status];
   return c.html(
-    `<!doctype html><html lang="en"><meta charset="utf-8"><title>ScopeMCP sign-in</title>
-    <main><h1>Sign in with Notion</h1><p>${message}</p>
-    <a href="/ui/login">Return to sign-in</a></main></html>`,
+    `<!doctype html><html lang="en"><head>${pageHead('ScopeMCP sign-in')}</head><body>
+    <main class="card"><h1>Sign in with Notion</h1><p>${message}</p>
+    <a href="/ui/login">Return to sign-in</a></main></body></html>`,
     status,
   );
 }

@@ -86,40 +86,44 @@ export function AuditPage() {
       {error && <p role="alert">{error}</p>}
       {entries &&
         (entries.length ? (
-          <table>
-            <thead>
-              <tr>
-                {[
-                  'Time',
-                  'Conversation ID',
-                  'Adapter',
-                  'Tool',
-                  'Action',
-                  'Target ID',
-                  'Decision',
-                  'Reason code',
-                ].map((label) => (
-                  <th key={label} scope="col">
-                    {label}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {entries.map((entry) => (
-                <tr key={entry.id}>
-                  <td>{new Date(entry.ts).toLocaleString()}</td>
-                  <td>{entry.sessionId ?? '—'}</td>
-                  <td>{entry.adapterId}</td>
-                  <td>{entry.tool}</td>
-                  <td>{entry.action}</td>
-                  <td>{entry.targetId ?? '—'}</td>
-                  <td>{entry.decision}</td>
-                  <td>{entry.reasonCode}</td>
+          // biome-ignore lint/a11y/useSemanticElements: The region wraps only the scrollable table.
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need to focus and scroll the table.
+          <div className="table-scroll" role="region" aria-label="Audit log entries" tabIndex={0}>
+            <table>
+              <thead>
+                <tr>
+                  {[
+                    'Time',
+                    'Conversation ID',
+                    'Adapter',
+                    'Tool',
+                    'Action',
+                    'Target ID',
+                    'Decision',
+                    'Reason code',
+                  ].map((label) => (
+                    <th key={label} scope="col">
+                      {label}
+                    </th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {entries.map((entry) => (
+                  <tr key={entry.id}>
+                    <td>{new Date(entry.ts).toLocaleString()}</td>
+                    <td>{entry.sessionId ?? '—'}</td>
+                    <td>{entry.adapterId}</td>
+                    <td>{entry.tool}</td>
+                    <td>{entry.action}</td>
+                    <td>{entry.targetId ?? '—'}</td>
+                    <td>{entry.decision}</td>
+                    <td>{entry.reasonCode}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         ) : (
           <p>No audit log entries match the filters.</p>
         ))}

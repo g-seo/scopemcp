@@ -38,11 +38,11 @@ export function LoginPage() {
   }
 
   return (
-    <main>
+    <main className="page-card">
       <h1>Sign in to ScopeMCP</h1>
       {error && <p role="alert">{error}</p>}
       {ready && (
-        <button type="button" disabled={busy} onClick={signIn}>
+        <button className="primary" type="button" disabled={busy} onClick={signIn}>
           Sign in with Notion
         </button>
       )}

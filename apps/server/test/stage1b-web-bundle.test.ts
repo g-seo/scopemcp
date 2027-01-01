@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { beforeAll, expect, it } from 'vitest';
 import { makeApp } from './helpers.js';
 
@@ -83,6 +84,7 @@ it('serves the built UI and JavaScript through the gateway', async () => {
       '/ui/approvals/abc',
       '/ui/audit',
       '/ui/setup',
+      '/ui/onboarding',
       '/ui/login',
       '/ui/approvals',
     ];
@@ -101,6 +103,14 @@ it('serves the built UI and JavaScript through the gateway', async () => {
     expect(response.headers.get('Content-Type')).toMatch(/javascript/);
     expect(await response.text()).toBe(
       readFileSync(join(webDist, asset.slice('/ui/'.length)), 'utf8'),
+    );
+    const stylesheet = index.match(/href="(\/ui\/assets\/[^"]+\.css)"/)?.[1];
+    if (!stylesheet) throw new Error('Missing stylesheet in the served UI');
+    const css = await app.fetch(stylesheet);
+    expect(css.status).toBe(200);
+    expect(css.headers.get('Content-Type')).toMatch(/text\/css/);
+    expect(Buffer.from(await css.arrayBuffer())).toEqual(
+      readFileSync(join(webDist, stylesheet.slice('/ui/'.length))),
     );
   } finally {
     app.db.$client.close();
@@ -150,4 +160,29 @@ it('shows the revoked-profile hint on the card before the scope editor opens', (
   expect(editor).toBeGreaterThan(card.indexOf(guard));
   expect(card.slice(editor)).not.toContain(REVOKED_PROFILE_HINT);
   expect(card.split(REVOKED_PROFILE_HINT)).toHaveLength(2);
+});
+
+it('ships less than 20 KiB of gzip-compressed CSS without framework dependencies', () => {
+  const assets = join(webDist, 'assets');
+  const cssFiles = readdirSync(assets).filter((file) => file.endsWith('.css'));
+  expect(cssFiles.length).toBeGreaterThan(0);
+  const gzipSize = cssFiles.reduce(
+    (size, file) => size + gzipSync(readFileSync(join(assets, file))).length,
+    0,
+  );
+  expect(gzipSize).toBeLessThan(20_480);
+
+  const root = join(import.meta.dirname, '../../..');
+  const frameworks =
+    /^(?:tailwindcss|bootstrap|bulma|@mui\/|@chakra-ui\/|@mantine\/|antd|styled-components|@emotion\/|daisyui|@radix-ui\/|sass|less|postcss)/i;
+  for (const dir of ['', 'apps/web', 'apps/server', 'apps/worker']) {
+    const { dependencies, devDependencies } = JSON.parse(
+      readFileSync(join(root, dir, 'package.json'), 'utf8'),
+    ) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+    expect(
+      Object.keys({ ...dependencies, ...devDependencies }).filter((name) => frameworks.test(name)),
+    ).toEqual([]);
+    if (dir === 'apps/web')
+      expect(Object.keys(dependencies ?? {}).sort()).toEqual(['react', 'react-dom']);
+  }
 });

@@ -1,4 +1,5 @@
 import type { UiResource } from './mcp-extensions.js';
+import { pageHead } from './page-style.js';
 
 export const APPROVAL_CARD_URI = 'ui://scopemcp/approval-card.html';
 
@@ -122,7 +123,12 @@ function startApprovalCard(win, { pollMs }) {
 export function approvalCardHtml(pollMs = 3000) {
   return `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ScopeMCP approval</title></head>
+<head>${pageHead('ScopeMCP approval')}<style>
+body { padding: var(--space-2); }
+#card { font-weight: 600; }
+#card button { display: block; margin-block-start: var(--space-3); }
+#card p, #card ul { margin-block: var(--space-2) 0; font-weight: 400; }
+</style></head>
 <body><main id="card" aria-live="polite"></main>
 <script type="module">${APPROVAL_CARD_SCRIPT}
 startApprovalCard(window, { pollMs: ${pollMs} });</script>

@@ -95,7 +95,7 @@ export function ApprovalsPage({ id }: { id?: string }) {
   }
 
   return (
-    <main>
+    <main className="page-card">
       <p>
         <a href={id ? '/ui/approvals' : '/ui/'}>{id ? 'Approval requests' : 'Dashboard'}</a>
       </p>
@@ -145,7 +145,12 @@ export function ApprovalsPage({ id }: { id?: string }) {
           )}
           {approval.csrfNonce && (
             <>
-              <button type="button" disabled={busy} onClick={() => decide('approve')}>
+              <button
+                className="primary"
+                type="button"
+                disabled={busy}
+                onClick={() => decide('approve')}
+              >
                 Approve
               </button>{' '}
               <button type="button" disabled={busy} onClick={() => decide('deny')}>

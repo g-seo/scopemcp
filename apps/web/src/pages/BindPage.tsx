@@ -136,7 +136,7 @@ export function BindPage() {
 
   const anyAvailable = loaded?.adapters.some(isAdapterAvailable) ?? false;
   return (
-    <main>
+    <main className="page-card">
       <h1>Scope for this conversation</h1>
       <p>Select Notion and Google Drive scopes together and save them at once.</p>
       {error && <p role="alert">{error}</p>}

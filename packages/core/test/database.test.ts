@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { schema } from '@scopemcp/core';
@@ -66,6 +66,20 @@ describe('openDatabase', () => {
     ).toThrow();
   });
 
+  it('rejects milestones for a missing user', () => {
+    expect(() =>
+      db
+        .insert(schema.onboardingMilestones)
+        .values({
+          userId: 'missing',
+          milestone: 'tools_list',
+          clientId: 'client',
+          firstSeenAt: now,
+        })
+        .run(),
+    ).toThrow();
+  });
+
   it('keeps data when an existing database is reopened', () => {
     db.$client.close();
     db = openDatabase(join(dir, 'nested', 'test.db'));
@@ -125,6 +139,56 @@ it('upgrades a database at 0002 and preserves every owned row', () => {
       ).toThrow();
     } finally {
       db.$client.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('adds onboarding milestones on upgrade without rebuilding referenced tables', () => {
+  const migrations = new URL('../drizzle/', import.meta.url);
+  const journal = JSON.parse(readFileSync(new URL('meta/_journal.json', migrations), 'utf8')) as {
+    entries: { tag: string }[];
+  };
+  const latest = journal.entries.at(-1);
+  expect(latest?.tag).toBe('0005_onboarding_milestones');
+  const sql = readFileSync(new URL(`${latest?.tag}.sql`, migrations), 'utf8');
+  expect(sql.match(/CREATE TABLE `[a-z_]+`/gi)).toEqual(['CREATE TABLE `onboarding_milestones`']);
+  expect(sql).not.toMatch(/DROP TABLE|ALTER TABLE/i);
+
+  const dir = mkdtempSync(join(tmpdir(), 'scopemcp-legacy-'));
+  const path = join(dir, 'legacy.db');
+  const row = {
+    userId: LEGACY_USER_ID,
+    milestone: 'tools_list' as const,
+    clientId: 'registered-client',
+    firstSeenAt: now,
+  };
+  try {
+    const before = createLegacyDatabase(path);
+    const initial = openDatabase(path);
+    try {
+      expect(initial.$client.pragma('foreign_keys', { simple: true })).toBe(1);
+      expect(initial.$client.pragma('foreign_key_check')).toEqual([]);
+      expect(readOwnedRows(initial.$client)).toEqual(before);
+      initial.insert(schema.onboardingMilestones).values(row).onConflictDoNothing().run();
+      initial
+        .insert(schema.onboardingMilestones)
+        .values({ ...row, firstSeenAt: now + 1 })
+        .onConflictDoNothing()
+        .run();
+      expect(initial.select().from(schema.onboardingMilestones).all()).toEqual([row]);
+    } finally {
+      initial.$client.close();
+    }
+
+    const reopened = openDatabase(path);
+    try {
+      expect(reopened.select().from(schema.onboardingMilestones).all()).toEqual([row]);
+      reopened.delete(schema.users).where(eq(schema.users.id, LEGACY_USER_ID)).run();
+      expect(reopened.select().from(schema.onboardingMilestones).all()).toEqual([]);
+    } finally {
+      reopened.$client.close();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

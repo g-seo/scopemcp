@@ -91,3 +91,9 @@ export function saveErrorMessage(error: string | undefined): string {
       return 'Cannot save. Try again.';
   }
 }
+
+export type OnboardingStatus = {
+  mcpUrl: string;
+  profileUrl: string | null;
+  steps: { signIn: boolean; connectClient: boolean; tryIt: boolean };
+};
