@@ -262,3 +262,19 @@ export const transportSessions = sqliteTable(
     index('idx_transport_sessions_user_seq').on(t.userId, t.seq),
   ],
 );
+
+/**
+ * Records the first authenticated MCP tools/list or tools/call per owner.
+ * The client ID is historical evidence of OAuth registration, so deleting the client
+ * does not undo the milestone. Deleting the owner cascades to their milestones.
+ */
+export const onboardingMilestones = sqliteTable(
+  'onboarding_milestones',
+  {
+    userId: userId(),
+    milestone: text('milestone', { enum: ['tools_list', 'tools_call'] }).notNull(),
+    clientId: text('client_id').notNull(),
+    firstSeenAt: integer('first_seen_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.milestone] })],
+);

@@ -36,6 +36,13 @@
       "when": 1798804310867,
       "tag": "0004_notion_owner_sign_in",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1798815504597,
+      "tag": "0005_onboarding_milestones",
+      "breakpoints": true
     }
   ]
 }

@@ -10,6 +10,7 @@ import { RESERVED_TOOL_NAMES, registerMcp } from './mcp.js';
 import { type McpToolHandler, type UiResource, validateExtensions } from './mcp-extensions.js';
 import { registerNotionSignIn } from './notion-sign-in.js';
 import { registerOAuth } from './oauth.js';
+import { registerOnboardingRoutes } from './onboarding.js';
 import { type ProtocolLogger, resolveProtocolLogger } from './protocol-debug.js';
 import { createSessionCaps, type SessionCapsStore } from './session-caps.js';
 import { registerFallbackSessionRoutes } from './session-fallbacks.js';
@@ -129,6 +130,7 @@ export function createApp({
     app.use(path, protocolCors);
   }
   registerControlPlane(app, ctx);
+  registerOnboardingRoutes(app, ctx);
   registerUpstreamRoutes(app, ctx);
   registerBindRoutes(app, ctx);
   registerApprovalRoutes(app, ctx);
