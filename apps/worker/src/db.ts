@@ -8,6 +8,13 @@ export function openDurableDatabase(storage: DurableObjectStorage) {
 }
 
 // Check that the Durable Object driver implements the shared database interface.
-export function migrateDurableDatabase(db: ReturnType<typeof openDurableDatabase>): Promise<void> {
-  return migrate(db satisfies Database, migrations);
+export async function migrateDurableDatabase(
+  db: ReturnType<typeof openDurableDatabase>,
+  storage: DurableObjectStorage,
+): Promise<void> {
+  await migrate(db satisfies Database, migrations);
+  storage.sql.exec('PRAGMA foreign_keys = ON');
+  if (storage.sql.exec('PRAGMA foreign_key_check').toArray().length > 0) {
+    throw new Error('Database foreign key check failed');
+  }
 }

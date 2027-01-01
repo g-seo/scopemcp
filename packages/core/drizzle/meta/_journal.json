@@ -29,6 +29,13 @@
       "when": 1798799997737,
       "tag": "0003_persistent_session_state",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1798804310867,
+      "tag": "0004_notion_owner_sign_in",
+      "breakpoints": true
     }
   ]
 }

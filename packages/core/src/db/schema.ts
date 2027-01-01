@@ -15,9 +15,29 @@ import {
 
 export const users = sqliteTable('users', {
   id: text('id').primaryKey(),
-  email: text('email').notNull().unique(),
-  passwordHash: text('password_hash').notNull(),
+  email: text('email').unique(),
+  passwordHash: text('password_hash'),
+  notionUserIdHash: text('notion_user_id_hash').unique(),
   createdAt: integer('created_at').notNull(),
+});
+
+// Sign-in can start before there is a user row.
+export const signInStates = sqliteTable(
+  'sign_in_states',
+  {
+    stateHash: text('state_hash').primaryKey(),
+    browserHash: text('browser_hash').notNull(),
+    keyId: text('key_id').notNull(),
+    encryptedBlob: text('encrypted_blob').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('idx_sign_in_states_expires').on(t.expiresAt)],
+);
+
+export const setupCodeFailures = sqliteTable('setup_code_failures', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  failedAt: integer('failed_at').notNull(),
 });
 
 const userId = () =>

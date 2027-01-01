@@ -15,7 +15,7 @@ export class ScopeMcpDurableObject extends DurableObject<Env> {
     super(ctx, env);
     void ctx.blockConcurrencyWhile(async () => {
       const db = openDurableDatabase(ctx.storage);
-      await migrateDurableDatabase(db);
+      await migrateDurableDatabase(db, ctx.storage);
       let config: ReturnType<typeof workerConfig>;
       try {
         config = workerConfig(env);
