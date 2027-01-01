@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   type AdapterRegistry,
+  consumeBindTicket,
   type Database,
   isPlainObject,
   type SessionBinding,
@@ -491,18 +492,8 @@ export function registerBindRoutes(app: Hono, ctx: GatewayContext) {
         if (current?.id !== existingId) return { status: 409, error: 'scope_changed' } as const;
         const stale = checkPreparedSave(tx, userId, existingId, prepared);
         if (stale) return stale;
-        const consumed = tx
-          .update(bindTickets)
-          .set({ usedAt: now })
-          .where(
-            and(
-              eq(bindTickets.ticketHash, ticketHash),
-              isNull(bindTickets.usedAt),
-              eq(bindTickets.userId, userId),
-            ),
-          )
-          .run();
-        if (consumed.changes !== 1) return { status: 410, error: 'ticket_used' } as const;
+        if (!consumeBindTicket(tx, { ticketHash, userId, now }))
+          return { status: 410, error: 'ticket_used' } as const;
 
         const { id: sessionId } = tx
           .insert(workSessions)

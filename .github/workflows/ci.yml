@@ -15,7 +15,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +32,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm build
+      - run: pnpm --filter @scopemcp/worker test:conformance
+      - run: pnpm --filter @scopemcp/worker test:e2e
       - run: pnpm test
       - name: Check that migrations match the schema
         run: |

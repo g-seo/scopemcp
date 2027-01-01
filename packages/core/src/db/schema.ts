@@ -210,3 +210,35 @@ export const upstreamOauthStates = sqliteTable(
   },
   (t) => [index('idx_upstream_oauth_states_user').on(t.userId, t.adapterId)],
 );
+
+// A generation survives deletion so calls that started before clear cannot restore grants.
+export const sessionCapGenerations = sqliteTable('session_cap_generations', {
+  sessionId: text('session_id').primaryKey(),
+  generation: integer('generation').notNull(),
+});
+
+export const sessionCapabilities = sqliteTable(
+  'session_capabilities',
+  {
+    sessionId: text('session_id').notNull(),
+    generation: integer('generation').notNull(),
+    refHash: text('ref_hash').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.sessionId, t.refHash] })],
+);
+
+export const transportSessions = sqliteTable(
+  'transport_sessions',
+  {
+    seq: integer('seq').primaryKey({ autoIncrement: true }),
+    userId: userId(),
+    clientId: text('client_id').notNull(),
+    transportHash: text('transport_hash').notNull(),
+    // Keep hopping protection even after the signed session is deleted.
+    sessionId: text('session_id').notNull(),
+  },
+  (t) => [
+    uniqueIndex('uq_transport_sessions_key').on(t.userId, t.clientId, t.transportHash),
+    index('idx_transport_sessions_user_seq').on(t.userId, t.seq),
+  ],
+);

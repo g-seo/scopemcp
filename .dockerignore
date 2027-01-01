@@ -5,6 +5,8 @@
 .github
 .env
 .env.*
+**/.dev.vars*
+**/.wrangler
 data
 docs
 spikes

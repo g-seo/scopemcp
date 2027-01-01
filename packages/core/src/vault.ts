@@ -300,7 +300,8 @@ export class TokenVault {
             expectedVersion === undefined ? undefined : eq(rows.encryptedBlob, expectedVersion),
           ),
         )
-        .run().changes > 0
+        .returning({ userId: rows.userId })
+        .all().length > 0
     );
   }
 

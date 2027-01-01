@@ -1,13 +1,14 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type Database, openDatabase, schema } from '@scopemcp/core';
+import { schema } from '@scopemcp/core';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { type NodeDatabase, openDatabase } from '../src/db/node.js';
 
 const now = 1_700_000_000_000;
 
-function seedSession(db: Database, id: string, externalKey: string) {
+function seedSession(db: NodeDatabase, id: string, externalKey: string) {
   db.insert(schema.workSessions)
     .values({
       id,
@@ -37,7 +38,7 @@ function seedSession(db: Database, id: string, externalKey: string) {
 
 describe('openDatabase', () => {
   let dir: string;
-  let db: Database;
+  let db: NodeDatabase;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'scopemcp-'));

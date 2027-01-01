@@ -19,3 +19,6 @@ coverage/
 # Local verification work. It contains real workspace identifiers: do not publish.
 /spikes/
 /verification/
+
+.wrangler/
+.dev.vars*

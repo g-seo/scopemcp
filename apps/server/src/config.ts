@@ -36,7 +36,7 @@ function parseDebugProtocol(value: string | undefined): boolean {
 /** A GCP project ID (6–30 lowercase letters, digits or hyphens) or a numeric project number. */
 const GCP_PROJECT = /^(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[1-9][0-9]{0,19})$/;
 
-function mcpUrlFrom(name: string, value: string | undefined): string | undefined {
+export function mcpUrlFrom(name: string, value: string | undefined): string | undefined {
   const url = value?.trim();
   if (url === undefined) return undefined;
   try {
@@ -53,7 +53,7 @@ function mcpUrlFrom(name: string, value: string | undefined): string | undefined
  * Reads the optional Google Drive OAuth client. A missing or entirely blank pair leaves Google
  * Drive unconfigured. Error messages name the variable but never echo a credential.
  */
-function googleConfig(env: NodeJS.ProcessEnv): GoogleConfig | undefined {
+export function googleConfig(env: Record<string, string | undefined>): GoogleConfig | undefined {
   const clientId = env.GOOGLE_CLIENT_ID?.trim() ?? '';
   const clientSecret = env.GOOGLE_CLIENT_SECRET?.trim() ?? '';
   const mcpUrl = mcpUrlFrom('GDRIVE_MCP_URL', env.GDRIVE_MCP_URL);
@@ -84,7 +84,7 @@ export function normalizeAdvertisedHost(host: string): string {
   return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
 }
 
-function publicOrigin(value: string): string {
+export function publicOrigin(value: string): string {
   const url = URL.parse(value);
   if (
     !url ||
@@ -102,11 +102,7 @@ function publicOrigin(value: string): string {
   return url.origin;
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const port = Number(env.PORT || 3000);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error(`PORT must be an integer from 1 to 65535, got "${env.PORT}"`);
-  }
+export function sharedConfig(env: Record<string, string | undefined>) {
   const approvalTtlSeconds = Number(env.APPROVAL_TTL_SECONDS || APPROVAL_TTL_MS / 1000);
   if (
     !Number.isInteger(approvalTtlSeconds) ||
@@ -115,8 +111,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   ) {
     throw new Error('APPROVAL_TTL_SECONDS must be an integer from 60 to 86400');
   }
-  const host = env.HOST || '127.0.0.1';
-  const publicBaseUrl = env.PUBLIC_BASE_URL?.trim();
   const notionMcpUrl = mcpUrlFrom('NOTION_MCP_URL', env.NOTION_MCP_URL);
   const google = googleConfig(env);
   const debugProtocol = parseDebugProtocol(env.SCOPEMCP_DEBUG_PROTOCOL);
@@ -125,6 +119,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(google !== undefined && { google }),
     debugProtocol,
     approvalTtlMs: approvalTtlSeconds * 1000,
+  };
+}
+
+export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
+  const port = Number(env.PORT || 3000);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`PORT must be an integer from 1 to 65535, got "${env.PORT}"`);
+  }
+  const host = env.HOST || '127.0.0.1';
+  const publicBaseUrl = env.PUBLIC_BASE_URL?.trim();
+  return {
+    ...sharedConfig(env),
     host,
     port,
     publicBaseUrl: publicBaseUrl

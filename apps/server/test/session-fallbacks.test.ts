@@ -386,8 +386,12 @@ it('keeps signed scopes across restarts and denies both OAuth-client and MCP-ses
   );
 
   restart();
-  await expectScope(accessToken, childB, childA, 'Private interview notes', opts, b.sessionToken);
-  await expectScope(accessToken, childA, childB, 'Private exam notes', undefined, a.sessionToken);
+  await deny(
+    'SESSION_HOPPING_DETECTED',
+    () => call(accessToken, 'notion_fetch', bArgs, opts),
+    b.id,
+  );
+  await expectScope(accessToken, childA, childB, 'Private exam notes', opts, a.sessionToken);
   await deny(
     'SESSION_HOPPING_DETECTED',
     () => call(second.accessToken, 'notion_fetch', aArgs),
@@ -527,6 +531,8 @@ it('caps transport hopping records per user across OAuth clients with FIFO evict
   await allow(b1Token, b1, 'transport-b1');
   // The third distinct record for user B evicts only user B's oldest record.
   await allow(b1Token, b1, 'transport-b3');
+  app.db.$client.close();
+  app = open(undefined, 2);
 
   await deny('SESSION_HOPPING_DETECTED', () => status(userA.accessToken, a2, 'transport-a'), a2.id);
   expect(externalKey(a2.id)).toBe(a2.id);

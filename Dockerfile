@@ -9,6 +9,7 @@ COPY packages/adapter-notion/package.json packages/adapter-notion/
 COPY packages/adapter-gdrive/package.json packages/adapter-gdrive/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
+COPY apps/worker/package.json apps/worker/
 RUN pnpm install --frozen-lockfile
 
 COPY . .
