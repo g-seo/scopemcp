@@ -564,8 +564,13 @@ it('isolates two signed sessions across restart, rotation, hopping and client-bi
   await deny('SESSION_HOPPING_DETECTED', () => call(second.token, 'notion_fetch', aArgs()), a.id);
 
   restart(keyring('new', secondKey, `old:${firstKey}`));
-  expectDocument(await call(first.token, 'notion_fetch', bArgs(), { transportId }), beta.body);
-  expectDocument(await pair.a('notion_fetch', { id: childA }), alpha.body);
+  await deny(
+    'SESSION_HOPPING_DETECTED',
+    () => call(first.token, 'notion_fetch', bArgs(), { transportId }),
+    b.id,
+  );
+  expectDocument(await call(first.token, 'notion_fetch', aArgs(), { transportId }), alpha.body);
+  expectDocument(await pair.b('notion_fetch', { id: childB }), beta.body);
 
   async function currentCode(sessionId: string, previous: string) {
     const response = await get(`/api/sessions/${sessionId}/token`);
