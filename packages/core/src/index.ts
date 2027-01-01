@@ -10,6 +10,14 @@ export {
 } from './cross-service-masking.js';
 export type { Database } from './db/client.js';
 export * as schema from './db/schema.js';
+export {
+  argumentsDigest,
+  MAX_REQUEST_STATE_LENGTH,
+  REQUEST_STATE_TTL_MS,
+  type RequestStateBinding,
+  type RequestStatePayload,
+  RequestStateSealer,
+} from './request-state.js';
 export { isPlainObject, validateSelector } from './selector.js';
 export {
   ANTHROPIC_SESSION_META_KEY,
