@@ -326,6 +326,13 @@ describe('DashboardPage', () => {
     serve({
       'GET /healthz': { body: { ok: true } },
       'GET /api/status': { body: gatewayStatus(adapters) },
+      'GET /api/onboarding': {
+        body: {
+          mcpUrl: `${PUBLIC_BASE_URL}/mcp`,
+          profileUrl: null,
+          steps: { signIn: true, connectClient: false, tryIt: false },
+        },
+      },
     });
   }
   const driveItem = () => find<HTMLLIElement>(container, 'li', 'Google Drive ·');

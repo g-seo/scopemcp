@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { type Database, isProfileSlug, schema } from '@scopemcp/core';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import type { Context, Hono } from 'hono';
-import { html } from 'hono/html';
+import { html, raw } from 'hono/html';
 import type { GatewayContext } from './app.js';
 import { checkCsrf, readHumanSession, readJson } from './control-plane.js';
 import { hasLinkedOwner } from './notion-sign-in.js';
+import { pageHead } from './page-style.js';
 import {
   type AuthMethodClass,
   classifyAuthMethod,
@@ -463,10 +464,9 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
       const linked = hasLinkedOwner(ctx.db);
       const login = `/ui/${linked ? 'login' : 'setup'}?next=${encodeURIComponent(url.pathname + url.search)}`;
       return c.html(
-        html`<!doctype html><html lang="en"><meta charset="utf-8">
-        <title>Sign in to ScopeMCP</title><main><h1>ScopeMCP</h1>
+        html`<!doctype html><html lang="en"><head>${raw(pageHead('Sign in to ScopeMCP'))}</head><body><main class="card"><h1>ScopeMCP</h1>
         <p>${linked ? 'Sign in to approve the connection.' : 'Set up ScopeMCP to approve the connection.'}</p>
-        <a href="${login}">${linked ? 'Sign in with Notion' : 'Set up ScopeMCP'}</a></main></html>`,
+        <a class="button" href="${login}">${linked ? 'Sign in with Notion' : 'Set up ScopeMCP'}</a></main></body></html>`,
         401,
       );
     }
@@ -483,15 +483,14 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
       csrf_token: session.csrfSecret,
     };
     event.outcome = 'consent_shown';
-    return c.html(html`<!doctype html><html lang="en"><meta charset="utf-8">
-      <title>Approve ScopeMCP connection</title><main><h1>Approve ScopeMCP connection</h1>
+    return c.html(html`<!doctype html><html lang="en"><head>${raw(pageHead('Approve ScopeMCP connection'))}</head><body><main class="card"><h1>Approve ScopeMCP connection</h1>
       <p><strong>${result.client.clientName}</strong> is requesting a connection to ScopeMCP.</p>
       <p>After you approve, you return to <strong>${new URL(result.redirectUri).host}</strong>.</p>
       <form method="post" action="/authorize/approve">
         ${Object.entries(fields).map(([name, value]) => html`<input type="hidden" name="${name}" value="${value}">`)}
-        <button name="action" value="approve">Approve</button>
+        <button class="primary" name="action" value="approve">Approve</button>
         <button name="action" value="deny">Deny</button>
-      </form></main></html>`);
+      </form></main></body></html>`);
   }
 
   app.post('/authorize/approve', async (c) => {

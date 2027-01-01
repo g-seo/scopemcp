@@ -33,7 +33,7 @@ export function OnboardingChecklist() {
   }
 
   return (
-    <section>
+    <section id="protection-boundary">
       <h2>Protection boundary checklist</h2>
       <ul>
         {items.map((item, index) => (

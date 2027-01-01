@@ -43,7 +43,7 @@ export function SetupPage() {
   }
 
   return (
-    <main>
+    <main className="page-card">
       <h1>Set up ScopeMCP</h1>
       {error && <p role="alert">{error}</p>}
       {setup && (
@@ -58,7 +58,7 @@ export function SetupPage() {
               <input name="setupCode" type="password" autoComplete="off" maxLength={512} required />
             </label>
           </p>
-          <button type="submit" disabled={busy}>
+          <button className="primary" type="submit" disabled={busy}>
             Continue with Notion
           </button>
         </form>
