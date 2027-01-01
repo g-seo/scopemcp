@@ -10,6 +10,7 @@ import {
 } from '../../../packages/adapter-notion/test/support/notion-workspace.js';
 import { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
 import { loadConfig } from '../src/config.js';
+import type { UiResource } from '../src/mcp-extensions.js';
 import type { ProtocolEvent } from '../src/protocol-debug.js';
 import { startServer } from '../src/server.js';
 import {
@@ -66,6 +67,10 @@ function rpcEvent(overrides: Partial<RpcEvent>): RpcEvent {
     unknownMetaKeyCount: 0,
     hostSessionKeyHashes: {},
     mcpSessionIdHash: null,
+    ...((overrides.rpcMethod === undefined || overrides.rpcMethod === 'tools/call') && {
+      inputResponsesPresent: false,
+      requestStatePresent: false,
+    }),
     ...overrides,
   };
 }
@@ -128,9 +133,10 @@ function expectNoLeaks() {
   }
 }
 
-function open(debugProtocol?: boolean) {
+function open(debugProtocol?: boolean, uiResources?: readonly UiResource[]) {
   return makeApp({
     debugProtocol,
+    uiResources,
     protocolLogger: (event) => events.push(event),
     notionMcpUrl: mock.mcpUrl,
     fetch: mock.fetch,
@@ -1169,4 +1175,51 @@ describe('debug enabled', () => {
     expect(discovery.status).toBe(200);
     expect((await app.fetch('/mcp', { method: 'POST' })).status).toBe(401);
   });
+});
+
+it('AC-5 allowlists resource methods and logs MRTR fields only by presence', async () => {
+  const uri = 'ui://zq-canary-registered-uri';
+  const unknownUri = 'ui://zq-canary-unknown-uri';
+  const requestState = 'zq-canary-request-state';
+  const inputKey = 'zq-canary-input-key';
+  const inputValue = 'zq-canary-input-value';
+  const html = '<p>zq-canary-ui-content</p>';
+  canaries.push(uri, unknownUri, requestState, inputKey, inputValue, html, 'zq-canary-rpc-id');
+  app = open(true, [{ uri, html, name: 'test resource' }]);
+  await login();
+  const client = await confidentialClient('client_secret_basic');
+  const { access_token: token } = await issue(client, `${BASE}/mcp`);
+  const headers = { 'MCP-Protocol-Version': '2026-07-28' };
+  for (const [method, params, outcome] of [
+    ['resources/list', {}, 'OK'],
+    ['resources/read', { uri }, 'OK'],
+    ['resources/read', { uri: unknownUri }, 'RESOURCE_NOT_FOUND'],
+  ] as const) {
+    const result = await rpc(token, { method, params }, { headers });
+    expect(result.response.status).toBe(200);
+    expect(take()).toStrictEqual([
+      rpcEvent({ rpcMethod: method, outcome, protocolVersion: '2026-07-28' }),
+    ]);
+  }
+
+  const inputResponses = { [inputKey]: { action: 'accept', content: { value: inputValue } } };
+  for (const extra of [{ requestState, inputResponses }, { requestState }, { inputResponses }]) {
+    const call = toolCall('scope_status', {}, { 'com.anthropic/session': 'debug-test-session' });
+    const result = await rpc(token, { ...call, params: { ...call.params, ...extra } }, { headers });
+    expect(JSON.parse(result.text).result.isError).toBe(false);
+    expect(take()).toStrictEqual([
+      rpcEvent({
+        toolName: 'scope_status',
+        outcome: 'OK',
+        protocolVersion: '2026-07-28',
+        metaPresent: true,
+        knownMetaKeys: ['com.anthropic/session'],
+        hostSessionKeyHashes: { 'com.anthropic/session': hash('debug-test-session') },
+        sessionTokenPresent: false,
+        inputResponsesPresent: Object.hasOwn(extra, 'inputResponses'),
+        requestStatePresent: Object.hasOwn(extra, 'requestState'),
+      }),
+    ]);
+  }
+  expectNoLeaks();
 });

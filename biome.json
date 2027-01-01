@@ -7,6 +7,7 @@
       "!docs",
       "!packages/core/drizzle",
       "!pnpm-lock.yaml",
+      "!apps/server/test/fixtures/mcp-2026-07-28-schema.json",
       "!apps/worker/src/worker-configuration.d.ts"
     ]
   },

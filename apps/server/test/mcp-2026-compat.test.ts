@@ -7,6 +7,7 @@ import {
   scopeRule,
 } from '../../../packages/adapter-notion/test/support/notion-workspace.js';
 import { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
+import type { McpToolHandler } from '../src/mcp-extensions.js';
 import {
   BASE,
   bindConversation,
@@ -17,6 +18,7 @@ import {
   setupAdmin,
   tokensFor,
 } from './helpers.js';
+import { expectMcpSchema } from './support/mcp-schema.js';
 
 const { approvalRequests, auditLogs, bindTickets, workSessions } = schema;
 const MCP_2026 = '2026-07-28';
@@ -864,5 +866,274 @@ describe('AC-3 mirrored headers', () => {
         .all()
         .some(({ reasonCode }) => reasonCode === 'EXPANSION_REQUESTED'),
     ).toBe(true);
+  });
+});
+
+describe('registered MCP extensions', () => {
+  const card = {
+    uri: 'ui://scopemcp/test-card.html',
+    name: 'test-card',
+    title: 'Test card',
+    description: 'A test approval card',
+    html: '<!doctype html><p>card</p>',
+    _meta: { ui: { prefersBorder: true } },
+  };
+  const mimeType = 'text/html;profile=mcp-app';
+  const appMeta = { ui: { resourceUri: card.uri, visibility: ['app'] } };
+  const calls: string[] = [];
+  const completed = { content: [{ type: 'text', text: 'Done' }], isError: false };
+
+  function registered(name: string, meta?: Json): McpToolHandler {
+    return {
+      tool: {
+        name,
+        description: 'Test registered tool',
+        inputSchema: { type: 'object', properties: {} },
+        ...(meta && { _meta: meta }),
+      },
+      call() {
+        calls.push(name);
+        return completed;
+      },
+    };
+  }
+
+  beforeEach(async () => {
+    app.db.$client.close();
+    calls.length = 0;
+    const now = Date.now();
+    app = makeApp({
+      clock: () => now,
+      notionMcpUrl: mock.mcpUrl,
+      fetch: mock.fetch,
+      uiResources: [card],
+      mcpTools: [registered('ui_app_tool', appMeta), registered('ui_model_tool')],
+    });
+    admin = await setupAdmin(app.fetch);
+  });
+
+  describe('AC-3 UI resources', () => {
+    it('discovers, lists and reads registered UI on either endpoint with a bearer alone', async () => {
+      for (const path of ENDPOINTS) {
+        const { token } = await bearer(path);
+        const discovery = await send(token, 'server/discover', declare('meta').params, { path });
+        expect(discovery.body.result).toStrictEqual({
+          ...DISCOVER_RESULT,
+          capabilities: {
+            ...CAPABILITIES,
+            resources: { listChanged: false },
+            extensions: { 'io.modelcontextprotocol/ui': {} },
+          },
+        });
+        expectMcpSchema('DiscoverResult', discovery.body.result);
+
+        for (const mode of ['meta', 'header'] as const) {
+          const version = declare(mode);
+          const listed = await send(token, 'resources/list', version.params, {
+            path,
+            headers: version.headers,
+          });
+          expect(listed.status).toBe(200);
+          expect(listed.body.result).toStrictEqual({
+            resources: [
+              {
+                uri: card.uri,
+                name: card.name,
+                title: card.title,
+                description: card.description,
+                _meta: card._meta,
+                mimeType,
+              },
+            ],
+            ...CACHE,
+            ...COMPLETE,
+          });
+          expectMcpSchema('ListResourcesResult', listed.body.result);
+
+          const reading = declare(mode, { uri: card.uri });
+          const read = await send(token, 'resources/read', reading.params, {
+            path,
+            headers: reading.headers,
+          });
+          expect(read.status).toBe(200);
+          expect(read.body.result).toStrictEqual({
+            contents: [{ uri: card.uri, mimeType, text: card.html, _meta: card._meta }],
+            ...CACHE,
+            ...COMPLETE,
+          });
+          expectMcpSchema('ReadResourceResult', read.body.result);
+        }
+        const unknown = await send(
+          token,
+          'resources/read',
+          declare('meta', { uri: 'ui://unknown/private' }).params,
+          { path },
+        );
+        expect(unknown.body).toStrictEqual({
+          jsonrpc: '2.0',
+          id: 1,
+          error: { code: -32002, message: 'Resource not found' },
+        });
+        expectMcpSchema('JSONRPCErrorResponse', unknown.body);
+        const missing = await send(token, 'resources/read', declare('meta').params, { path });
+        expect(missing.body.error).toStrictEqual({ code: -32602, message: 'Invalid params' });
+        for (const method of ['resources/list', 'resources/read']) {
+          const legacy = await send(token, method, { uri: card.uri }, { path });
+          expect(legacy.body.error).toStrictEqual({ code: -32601, message: 'Method not found' });
+        }
+      }
+    });
+
+    it('preserves legacy initialize, tools/list and tools/call envelopes', async () => {
+      connectNotion();
+      const { token } = await bearer();
+      const init = await send(token, 'initialize', { protocolVersion: '2025-06-18' });
+      expect(init.body).toStrictEqual({
+        jsonrpc: '2.0',
+        id: 1,
+        result: {
+          protocolVersion: '2025-06-18',
+          capabilities: CAPABILITIES,
+          serverInfo: SERVER_INFO,
+        },
+      });
+      const listed = await list(token, 'legacy');
+      expect(Object.keys(listed.result)).toStrictEqual(['tools']);
+      await bindConversation(
+        app.fetch,
+        token,
+        admin,
+        'legacy-extension',
+        scopeRule(rootA).selector,
+      );
+      const result = await tool(
+        token,
+        'ui_app_tool',
+        {},
+        {
+          mode: 'legacy',
+          meta: { 'com.anthropic/session': 'legacy-extension' },
+        },
+      );
+      expect(result).toStrictEqual(completed);
+    });
+  });
+
+  describe('AC-4 app tool metadata', () => {
+    it('passes _meta through to 2026 and legacy clients', async () => {
+      const { token } = await bearer();
+      for (const mode of ['legacy', 'meta'] as const) {
+        const { result } = await list(token, mode);
+        const appTool = result.tools.find(({ name }: { name: string }) => name === 'ui_app_tool');
+        const modelTool = result.tools.find(
+          ({ name }: { name: string }) => name === 'ui_model_tool',
+        );
+        expect(appTool?._meta).toStrictEqual(appMeta);
+        expect(modelTool).not.toHaveProperty('_meta');
+        if (mode === 'meta') expectMcpSchema('ListToolsResult', result);
+      }
+    });
+
+    it('requires identical server authentication and authorization for both tools', async () => {
+      connectNotion();
+      await createProfile(rootA);
+      const { token } = await bearer();
+      const profile = await bearer(PROFILE);
+      const signed = await createSigned(rootA);
+      const bound = 'bound-ui-tool';
+      await bindConversation(app.fetch, token, admin, bound, scopeRule(rootA).selector);
+      const relevantAudit = () =>
+        app.db
+          .select()
+          .from(auditLogs)
+          .all()
+          .filter(({ tool }) => tool === 'ui_app_tool' || tool === 'ui_model_tool');
+      const names = ['ui_app_tool', 'ui_model_tool'] as const;
+
+      for (const name of names) {
+        const payload = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name } };
+        const noBearer = await app.fetch('/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        expect(noBearer.status).toBe(401);
+        const wrongResource = await send(profile.token, 'tools/call', { name });
+        expect(wrongResource.status).toBe(401);
+        expect(wrongResource.body).toStrictEqual(await noBearer.json());
+      }
+      expect(relevantAudit()).toStrictEqual([]);
+      expect(calls).toStrictEqual([]);
+
+      const cases: { failure: string; args?: Json; options?: ToolOptions; bearer?: string }[] = [
+        { failure: 'SESSION_REQUIRED' },
+        { failure: 'INVALID_SESSION_TOKEN', args: { session_token: 'bad' } },
+        {
+          failure: 'SESSION_HOPPING_DETECTED',
+          args: { session_token: signed.sessionToken },
+          options: { path: PROFILE },
+          bearer: profile.token,
+        },
+        {
+          failure: 'SCOPE_NOT_CONFIGURED',
+          options: { meta: { 'com.anthropic/session': 'unbound-ui-tool' } },
+        },
+      ];
+      for (const { failure, args, options, bearer: accessToken = token } of cases) {
+        const before = relevantAudit().length;
+        const results = await Promise.all(
+          names.map((name) => tool(accessToken, name, args, options)),
+        );
+        for (const result of results) {
+          expect(result.isError).toBe(true);
+          expect(result.structuredContent?.error).toBe(failure);
+        }
+        if (failure === 'SCOPE_NOT_CONFIGURED') {
+          // Each denial creates its own ticket. Normalize only that generated value.
+          const normalizeTicket = (result: ToolResult) => {
+            const setupUrl = result.structuredContent?.setupUrl;
+            expect(setupUrl).toBeTruthy();
+            expect(new URL(setupUrl ?? '').searchParams.get('ticket')).toBeTruthy();
+            return JSON.stringify(result).replaceAll(setupUrl ?? '', '<ticket URL>');
+          };
+          const [appTool, modelTool] = results.map(normalizeTicket);
+          expect(appTool).toStrictEqual(modelTool);
+        } else {
+          expect(results[0]).toStrictEqual(results[1]);
+        }
+        const rows = relevantAudit().slice(before);
+        expect(rows.map(({ tool }) => tool).sort()).toStrictEqual([...names]);
+        const fields = rows.map(
+          ({ adapterId, action, decision, reasonCode, sessionId, userId, targetId }) => ({
+            adapterId,
+            action,
+            decision,
+            reasonCode,
+            sessionId,
+            userId,
+            targetId,
+          }),
+        );
+        expect(fields[0]).toStrictEqual(fields[1]);
+        expect(fields[0]).toMatchObject({
+          adapterId: 'gateway',
+          action: 'admin',
+          decision: 'DENY',
+          reasonCode: failure,
+        });
+        expect(calls).toStrictEqual([]);
+      }
+
+      for (const name of names) {
+        expect(
+          await tool(token, name, {}, { meta: { 'com.anthropic/session': bound } }),
+        ).toStrictEqual(completed);
+      }
+      expect(calls).toStrictEqual([...names]);
+      const allowed = relevantAudit().filter(({ decision }) => decision === 'ALLOW');
+      expect(allowed.map(({ tool, reasonCode }) => ({ tool, reasonCode }))).toStrictEqual(
+        names.map((tool) => ({ tool, reasonCode: 'OK' })),
+      );
+    });
   });
 });

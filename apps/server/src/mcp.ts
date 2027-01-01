@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   type AdapterRegistry,
+  argumentsDigest,
   collectCrossServiceGrants,
   foreignServices,
   hasHostSessionMeta,
@@ -8,6 +9,7 @@ import {
   isProfileSlug,
   maskCrossServiceText,
   OPAQUE_ERROR,
+  type RequestStatePayload,
   runAdapterTool,
   SessionResolver,
   signedClientKey,
@@ -20,6 +22,14 @@ import type { GatewayContext } from './app.js';
 import { createExpansionRequest } from './approvals.js';
 import { issueBindTicket } from './bind.js';
 import { adapterStatuses } from './control-plane.js';
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  clientSupports,
+  type InputRequest,
+  InputRequired,
+  MCP_APP_MIME_TYPE,
+  UI_EXTENSION_ID,
+} from './mcp-extensions.js';
 import { authenticateBearer, profileMetadataUrl, profileResource } from './oauth.js';
 import {
   classifyProtocolVersion,
@@ -28,6 +38,7 @@ import {
   httpMethodClass,
   type McpEndpoint,
   metaSummary,
+  mrtrSummary,
   type ProtocolEvent,
 } from './protocol-debug.js';
 import { sha256Hex } from './security.js';
@@ -66,6 +77,11 @@ const SCOPE_SETUP_TOOL = {
 
 type AdapterManifest = NonNullable<ReturnType<AdapterRegistry['get']>>['manifest'];
 const SCOPE_REQUEST_EXPANSION_NAME = 'scope_request_expansion';
+export const RESERVED_TOOL_NAMES = [
+  SCOPE_STATUS_TOOL.name,
+  SCOPE_SETUP_TOOL.name,
+  SCOPE_REQUEST_EXPANSION_NAME,
+];
 /** Accepts Google Drive file and folder IDs and Notion UUIDs in one flat selector. */
 const MIXED_RESOURCE_ID = '^[A-Za-z0-9_-]{1,128}$';
 
@@ -154,6 +170,13 @@ function rpcError(code: number, message: string, id: string | number | null = nu
 
 export function registerMcp(app: Hono, ctx: GatewayContext) {
   const sessions = new SessionResolver(ctx.db);
+  const discoverCapabilities = ctx.uiResources.length
+    ? {
+        ...CAPABILITIES,
+        resources: { listChanged: false },
+        extensions: { [UI_EXTENSION_ID]: {} },
+      }
+    : CAPABILITIES;
   /**
    * Reads the adapter statuses and a session's grants of configured and active adapters from
    * one database snapshot, so a reconnect or disconnect committed in between (for example by
@@ -274,11 +297,13 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
       };
     }
     const { toolName, protocolVersion, sessionTokenPresent, issuedTransportId } = diagnostics;
+    const rpcMethod = classifyRpcMethod(diagnostics.method);
     return {
       event: 'mcp.rpc',
       endpoint,
       status,
-      rpcMethod: classifyRpcMethod(diagnostics.method),
+      rpcMethod,
+      ...(rpcMethod === 'tools/call' ? mrtrSummary(diagnostics.params) : {}),
       outcome: diagnostics.outcome,
       ...(toolName === undefined ? {} : { toolName }),
       ...(protocolVersion === undefined ? {} : { protocolVersion }),
@@ -376,7 +401,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         return respond({
           ...COMPLETE_RESULT,
           supportedVersions: SUPPORTED_PROTOCOL_VERSIONS,
-          capabilities: CAPABILITIES,
+          capabilities: discoverCapabilities,
           ...CACHE_FIELDS,
         });
       case 'initialize': {
@@ -393,6 +418,36 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
       }
       case 'ping':
         return respond({});
+      case 'resources/list': {
+        if (!mcp2026 || !ctx.uiResources.length) break;
+        const resources = ctx.uiResources.map(({ uri, name, title, description, _meta }) => ({
+          uri,
+          name,
+          ...(title !== undefined && { title }),
+          ...(description !== undefined && { description }),
+          mimeType: MCP_APP_MIME_TYPE,
+          ...(_meta && { _meta }),
+        }));
+        return respond({ resources, ...CACHE_FIELDS, ...COMPLETE_RESULT });
+      }
+      case 'resources/read': {
+        if (!mcp2026 || !ctx.uiResources.length) break;
+        if (typeof params?.uri !== 'string') {
+          diagnostics.outcome = 'INVALID_PARAMS';
+          return c.json(rpcError(-32602, 'Invalid params', id));
+        }
+        const entry = ctx.uiResources.find(({ uri }) => uri === params.uri);
+        if (!entry) {
+          diagnostics.outcome = 'RESOURCE_NOT_FOUND';
+          return c.json(rpcError(-32002, 'Resource not found', id));
+        }
+        const { uri, html, _meta } = entry;
+        return respond({
+          contents: [{ uri, mimeType: MCP_APP_MIME_TYPE, text: html, ...(_meta && { _meta }) }],
+          ...CACHE_FIELDS,
+          ...COMPLETE_RESULT,
+        });
+      }
       case 'tools/list': {
         // Only configured and active adapters are advertised (D11).
         const active = adapterStatuses(ctx, token.userId)
@@ -416,6 +471,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         const tools = [
           SCOPE_STATUS_TOOL,
           ...(active.length ? [SCOPE_SETUP_TOOL, expansionTool(active)] : []),
+          ...ctx.mcpTools.map(({ tool }) => tool),
           ...exposed,
         ];
         const listed =
@@ -436,12 +492,11 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           .map((id) => ctx.adapters.get(id))
           .find((entry) => entry?.manifest.exposedTools.some((tool) => tool.name === name));
         const spec = adapter?.manifest.exposedTools.find((tool) => tool.name === name);
-        const gatewayTool =
-          name === SCOPE_STATUS_TOOL.name ||
-          name === SCOPE_SETUP_TOOL.name ||
-          name === SCOPE_REQUEST_EXPANSION_NAME;
-        const knownTool = gatewayTool || spec !== undefined;
-        diagnostics.toolName = gatewayTool ? name : (spec?.name ?? 'unknown');
+        const handler = ctx.mcpTools.find(({ tool }) => tool.name === name);
+        const gatewayName = handler?.tool.name ?? RESERVED_TOOL_NAMES.find((tool) => tool === name);
+        const toolName = gatewayName ?? spec?.name ?? 'unknown';
+        const knownTool = gatewayName !== undefined || spec !== undefined;
+        diagnostics.toolName = toolName;
         const started = performance.now();
         const ts = ctx.now();
         const audit = (
@@ -455,7 +510,7 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
             userId: token.userId,
             sessionId,
             adapterId: adapter?.manifest.id ?? 'gateway',
-            tool: gatewayTool ? name : (spec?.name ?? 'unknown'),
+            tool: toolName,
             action: spec?.action ?? 'admin',
             decision,
             reasonCode,
@@ -465,14 +520,65 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
         const tokenArg = splitSessionTokenArg(params?.arguments);
         const { args } = tokenArg;
         diagnostics.sessionTokenPresent = tokenArg.present;
-        const resolved = resolveCall(
-          token,
-          profileSlug,
-          request.params,
-          tokenArg,
-          c.req.header('Mcp-Session-Id'),
-          knownTool,
-        );
+        const transportId = c.req.header('Mcp-Session-Id');
+        const plainArgs = isPlainObject(args) ? args : {};
+        const stateBinding = (sessionId: string) => ({
+          userId: token.userId,
+          clientId: token.clientId,
+          toolName,
+          argsDigest: argumentsDigest(plainArgs),
+          sessionId,
+        });
+        const resolve = (mutate: boolean) =>
+          resolveCall(token, profileSlug, request.params, tokenArg, transportId, mutate);
+        let resolved: ReturnType<typeof resolveCall>;
+        let opened: RequestStatePayload | null = null;
+        let inputResponses: Record<string, unknown> = {};
+        if (
+          mcp2026 &&
+          handler &&
+          params &&
+          (Object.hasOwn(params, 'requestState') || Object.hasOwn(params, 'inputResponses'))
+        ) {
+          const invalidState = () => {
+            diagnostics.outcome = 'INVALID_REQUEST_STATE';
+            return c.json(rpcError(-32602, 'Invalid request state', id));
+          };
+          const { requestState } = params;
+          if (typeof requestState !== 'string') return invalidState();
+          if (Object.hasOwn(params, 'inputResponses')) {
+            const responses = params.inputResponses;
+            if (!isPlainObject(responses) || !Object.values(responses).every(isPlainObject)) {
+              return invalidState();
+            }
+            inputResponses = responses;
+          }
+
+          // Validate against the current session before claiming it or recording its transport.
+          // Share a transaction so another Node process cannot change the binding between reads.
+          const retry = ctx.db.transaction(
+            () => {
+              const dry = resolve(false);
+              if (dry.error || dry.session?.status !== 'active') return null;
+              let state: RequestStatePayload | null;
+              try {
+                state = ctx.upstream.requestStates.open(
+                  stateBinding(dry.session.id),
+                  requestState,
+                  ts,
+                );
+              } catch {
+                return null;
+              }
+              return state && { state, resolved: resolve(knownTool) };
+            },
+            { behavior: 'immediate' },
+          );
+          if (!retry) return invalidState();
+          ({ state: opened, resolved } = retry);
+        } else {
+          resolved = resolve(knownTool);
+        }
         const fallbackRequested = profileSlug !== null || tokenArg.present;
         if (!knownTool && (!fallbackRequested || !resolved.error)) {
           audit(
@@ -536,6 +642,61 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
 
         if (session?.bindingKind === 'signed_token' && session.status !== 'active') {
           return notConfigured();
+        }
+        if (handler) {
+          if (session?.status !== 'active') return notConfigured();
+          const { id: sessionId } = session;
+          const caps = meta?.[CLIENT_CAPABILITIES_META_KEY];
+          const supports = (requests: Record<string, InputRequest>) =>
+            Object.values(requests).every((input) => clientSupports(caps, input));
+          try {
+            // Capture the binding before the handler can change its arguments.
+            const binding = mcp2026 ? stateBinding(sessionId) : null;
+            const outcome = await handler.call({
+              userId: token.userId,
+              clientId: token.clientId,
+              sessionId,
+              args: plainArgs,
+              resumed: opened && {
+                responses: Object.fromEntries(
+                  opened.keys
+                    .filter((key) => Object.hasOwn(inputResponses, key))
+                    .map((key) => [key, inputResponses[key]]),
+                ),
+                state: opened.state,
+              },
+              requestInput(requests, state) {
+                if (!Object.keys(requests).length)
+                  throw new Error('At least one input request is required');
+                if (!mcp2026) return { supported: false, reason: 'protocol_version' };
+                if (!supports(requests)) return { supported: false, reason: 'client_capability' };
+                return { supported: true, result: new InputRequired(requests, state ?? null) };
+              },
+            });
+            if (outcome instanceof InputRequired) {
+              const keys = Object.keys(outcome.inputRequests);
+              if (!binding || !keys.length || !supports(outcome.inputRequests)) {
+                throw new Error('Unsupported input request returned by handler');
+              }
+              const requestState = ctx.upstream.requestStates.seal(
+                binding,
+                { keys, state: outcome.state },
+                ctx.now(),
+              );
+              audit('ALLOW', 'INPUT_REQUIRED', sessionId);
+              return respond({
+                resultType: 'input_required',
+                inputRequests: outcome.inputRequests,
+                requestState,
+                _meta: COMPLETE_RESULT._meta,
+              });
+            }
+            audit('ALLOW', 'OK', sessionId);
+            return respondTool(outcome);
+          } catch {
+            audit('DENY', 'HANDLER_ERROR', sessionId);
+            return c.json(rpcError(-32603, 'Internal error', id));
+          }
         }
         if (name === SCOPE_SETUP_TOOL.name) {
           if (!binding) {
@@ -706,10 +867,9 @@ export function registerMcp(app: Hono, ctx: GatewayContext) {
           isError: false,
         });
       }
-      default:
-        diagnostics.outcome = 'METHOD_NOT_FOUND';
-        return c.json(rpcError(-32601, 'Method not found', id));
     }
+    diagnostics.outcome = 'METHOD_NOT_FOUND';
+    return c.json(rpcError(-32601, 'Method not found', id));
   }
 
   app.on(['GET', 'POST', 'DELETE'], '/mcp', (c) => handleMcp(c, null));
