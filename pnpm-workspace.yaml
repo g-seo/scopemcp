@@ -21,6 +21,7 @@ catalog:
   typescript: ^7.1.2
   vite: ^8.4.6
   vitest: ^5.1.2
+  wrangler: 4.177.0
 
 # Refuse versions that are too new, instead of adding exceptions automatically.
 minimumReleaseAgeStrict: true
@@ -28,3 +29,5 @@ minimumReleaseAgeStrict: true
 # esbuild works without its install script, because its binary is an optional dependency.
 allowBuilds:
   esbuild: false
+  sharp: false
+  workerd: false

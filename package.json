@@ -13,7 +13,7 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "dev": "pnpm --parallel --filter \"./apps/*\" run dev",
+    "dev": "pnpm --parallel --filter @scopemcp/server --filter @scopemcp/web run dev",
     "build": "tsc -b && pnpm --filter @scopemcp/web run build",
     "typecheck": "tsc -b",
     "lint": "biome ci .",

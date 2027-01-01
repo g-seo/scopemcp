@@ -346,6 +346,7 @@ The design documents are in Korean.
 
 - [Specification](docs/SPEC_DRAFT.md)
 - [Architecture](docs/ARCHITECTURE.md)
+- [Cloudflare Workers](docs/CLOUDFLARE_WORKERS.md)
 
 ## License
 

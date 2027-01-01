@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "src",
+    "outDir": "dist",
+    "resolveJsonModule": true
+  },
+  "include": ["src", "../../packages/core/drizzle/meta/_journal.json"],
+  "references": [
+    { "path": "../server" },
+    { "path": "../../packages/core" },
+    { "path": "../../packages/adapter-notion" },
+    { "path": "../../packages/adapter-gdrive" }
+  ]
+}

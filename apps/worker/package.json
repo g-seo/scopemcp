@@ -1,0 +1,26 @@
+{
+  "name": "@scopemcp/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "typegen": "wrangler types src/worker-configuration.d.ts",
+    "test:conformance": "tsc -p test/conformance --noEmit && vitest run test/conformance.test.ts",
+    "test:e2e": "vitest run test/bundle.test.ts test/e2e.test.ts"
+  },
+  "dependencies": {
+    "@scopemcp/adapter-gdrive": "workspace:*",
+    "@scopemcp/adapter-notion": "workspace:*",
+    "@scopemcp/core": "workspace:*",
+    "@scopemcp/server": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "hono": "catalog:"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "catalog:",
+    "better-sqlite3": "catalog:",
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
+  }
+}
