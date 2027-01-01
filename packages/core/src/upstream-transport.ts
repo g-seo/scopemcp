@@ -5,7 +5,7 @@ import type {
   ScopedUpstreamInvoker,
 } from '@scopemcp/adapter-sdk';
 import { asRecord, readTokenResponse, tokenRequest, upstreamUrl } from './upstream-http.js';
-import { type TokenVault, VaultDecryptionError } from './vault.js';
+import { type TokenVault, type UpstreamCredentials, VaultDecryptionError } from './vault.js';
 
 type UpstreamErrorCode =
   | 'TOOL_NOT_ALLOWED'
@@ -383,7 +383,7 @@ export class UpstreamTransport implements UpstreamToolTransport {
     if (expiresAt !== null && expiresAt - this.refreshSkewMs <= this.now()) {
       stored = await this.refresh(userId, adapterId, stored.version, pin);
     }
-    const result = await this.mcpRequest(stored, adapterId, upstreamToolName, args);
+    const result = await this.mcpRequest(stored.credentials, adapterId, upstreamToolName, args);
     // The account may have changed while the request was in flight.
     if (result !== null) {
       pin?.assert();
@@ -392,7 +392,7 @@ export class UpstreamTransport implements UpstreamToolTransport {
 
     pin?.assert();
     stored = await this.refresh(userId, adapterId, stored.version, pin);
-    const retry = await this.mcpRequest(stored, adapterId, upstreamToolName, args);
+    const retry = await this.mcpRequest(stored.credentials, adapterId, upstreamToolName, args);
     if (retry !== null) {
       pin?.assert();
       return retry.value;
@@ -402,8 +402,21 @@ export class UpstreamTransport implements UpstreamToolTransport {
     throw new UpstreamAccessError('REAUTH_REQUIRED');
   }
 
+  // Server-internal identity verification. The scoped model tool invoker never uses this
+  // method, which accepts fresh credentials and does not consult the adapter allowlist.
+  async callToolWithCredentials(
+    credentials: UpstreamCredentials,
+    adapterId: string,
+    name: string,
+    args: JsonObject,
+  ): Promise<unknown> {
+    const result = await this.mcpRequest(credentials, adapterId, name, args);
+    if (result === null) throw new UpstreamAccessError('REAUTH_REQUIRED');
+    return result.value;
+  }
+
   private async mcpRequest(
-    { credentials }: LoadedCredentials,
+    credentials: UpstreamCredentials,
     adapterId: string,
     name: string,
     args: JsonObject,

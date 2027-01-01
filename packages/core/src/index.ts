@@ -45,11 +45,12 @@ export {
   runAdapterTool,
   writeAuditLog,
 } from './tool-call.js';
-export { upstreamUrl } from './upstream-http.js';
+export { asRecord, upstreamUrl } from './upstream-http.js';
 export {
   accountKeyHash,
   type ConnectorTransaction,
   GOOGLE_OAUTH,
+  type PendingAuthorization,
   type UpstreamAuthorization,
   UpstreamConnector,
   UpstreamIdentityError,

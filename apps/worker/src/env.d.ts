@@ -1,6 +1,7 @@
 type WorkerVariables = Partial<
   Record<
     | 'PUBLIC_BASE_URL'
+    | 'SETUP_CODE'
     | 'VAULT_KEY_ID'
     | 'VAULT_MASTER_KEY'
     | 'VAULT_PREVIOUS_KEYS'

@@ -18,9 +18,13 @@ export function openDatabase(path: string) {
   const client = new SqliteDatabase(path);
   try {
     client.pragma('journal_mode = WAL');
-    client.pragma('foreign_keys = ON');
+    client.pragma('foreign_keys = OFF');
     const db = drizzle({ client, schema });
     migrate(db, { migrationsFolder });
+    client.pragma('foreign_keys = ON');
+    if ((client.pragma('foreign_key_check') as unknown[]).length > 0) {
+      throw new Error('Database foreign key check failed');
+    }
     return db;
   } catch (error) {
     client.close();

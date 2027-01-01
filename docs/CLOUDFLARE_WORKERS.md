@@ -11,7 +11,9 @@ Node and Docker continue to run `@hono/node-server` with `better-sqlite3`.
 Wrangler requires Node.js 22.19.0 or later.
 
 In `apps/worker/.dev.vars`, set `PUBLIC_BASE_URL=http://127.0.0.1:8787` and
-`VAULT_MASTER_KEY` to a local secret containing 32 random bytes encoded as base64 or hex.
+`VAULT_MASTER_KEY` to a local secret containing 32 random bytes encoded as base64 or hex. Set `SETUP_CODE` to
+16 to 512 printable ASCII characters without whitespace. Open `/ui/setup` to enter the code
+and sign in with Notion.
 From the repository root, build the UI and start local workerd.
 
 ```sh
@@ -38,16 +40,15 @@ generation cannot restore those grants. Hopping to another signed session code o
 cap evicts the oldest binding first across that user's OAuth clients, and repeating a binding
 does not move it in the queue.
 
-Password login rate-limit counters are in memory and reset on Durable Object eviction or Node
-restart. Issue #42 replaces password login with Notion sign-in. On Workers, `Date.now()`
+Setup-code rate-limit counters persist in SQLite across Durable Object eviction and Node
+restart. Workers refuses owner setup until the `SETUP_CODE` secret is configured. On Workers, `Date.now()`
 advances after I/O, so app timestamps cannot measure CPU consumption. [Cloudflare performance
 and timers](https://developers.cloudflare.com/workers/runtime-apis/performance/)
 
 ## Post-merge Free-plan CPU measurement
 
-Cloudflare Workers Free includes **10 ms CPU per invocation**. The current scrypt password
-hashing exceeds that CPU budget. Issue #42 removes scrypt and replaces the setup and login
-flow. Run the live measurements manually after merge, or alongside #45. Record CPU limit
+Cloudflare Workers Free includes **10 ms CPU per invocation**.
+Run the live measurements manually after merge, or alongside #45. Record CPU limit
 errors for any routes that exceed the budget. [Cloudflare Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/)
 
 1. Use a test Worker on a Cloudflare Free account and note the commit, date, and authentication
@@ -58,9 +59,10 @@ errors for any routes that exceed the budget. [Cloudflare Workers pricing](https
    cd apps/worker
    pnpm exec wrangler login
    pnpm exec wrangler secret put VAULT_MASTER_KEY
+   pnpm exec wrangler secret put SETUP_CODE
    ```
 
-   Supply a fresh base64- or hex-encoded 32-byte key at the prompt. If Wrangler offers to
+   Supply a fresh base64- or hex-encoded 32-byte key and a separate setup code at the prompts. If Wrangler offers to
    create the Worker before setting its first secret, confirm for this test deployment.
 2. Set `vars.PUBLIC_BASE_URL` in `wrangler.jsonc` to the test Worker's exact HTTPS origin,
    such as `https://scopemcp.<account-subdomain>.workers.dev`. Enable Workers Logs by setting
@@ -87,13 +89,12 @@ errors for any routes that exceed the budget. [Cloudflare Workers pricing](https
    [Cloudflare real-time logs](https://developers.cloudflare.com/workers/observability/logs/real-time-logs/)
 5. Sort the CPU samples, use the median for p50 and the nearest-rank value for p99. With 20
    samples, p99 is the maximum. Record failed or missing samples in Notes and report the
-   number of samples with CPU data. If measuring after #42, record the actual setup and
-   sign-in endpoints sampled.
+   number of samples with CPU data.
 
 | Route | Method | Samples | CPU p50 (ms) | CPU p99 (ms) | Notes |
 | --- | --- | --- | --- | --- | --- |
 | Setup | POST `/api/setup` | | | | |
-| Login/auth | POST `/api/login` | | | | |
+| Notion sign-in callback | GET `/api/auth/notion/callback` | | | | |
 | OAuth token issue | POST `/token` | | | | |
 | OAuth refresh | POST `/token` | | | | |
 | `tools/list` | POST `/mcp` | | | | |

@@ -4,6 +4,7 @@ import { AdapterRegistry, loadVaultKeyring, schema, UpstreamOAuthStateError } fr
 import { type NodeDatabase, openDatabase } from '@scopemcp/core/node';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MOCK_NOTION_PERSON_ID,
   type MockNotionUpstream,
   startMockNotionUpstream,
 } from '../../../packages/core/test/support/mock-notion-upstream.js';
@@ -20,6 +21,8 @@ import {
   obtainTokens,
   seedNotion,
   setupAdmin,
+  signInWithNotion,
+  TEST_SETUP_CODE,
   TOOLS_LIST,
 } from './helpers.js';
 
@@ -53,6 +56,7 @@ describe.each(['HTTP', 'in-process'] as const)('Notion OAuth connection (%s)', (
           databasePath: ':memory:',
           webDist: '.',
           publicBaseUrl: BASE,
+          setupCode: TEST_SETUP_CODE,
           notionMcpUrl: mock.mcpUrl,
         },
         { now: clock, vaultKeyring },
@@ -68,7 +72,7 @@ describe.each(['HTTP', 'in-process'] as const)('Notion OAuth connection (%s)', (
         db.$client.close();
       };
     }
-    admin = await setupAdmin(fetch);
+    admin = await setupAdmin({ db }, now);
   });
 
   afterEach(async () => {
@@ -98,6 +102,36 @@ describe.each(['HTTP', 'in-process'] as const)('Notion OAuth connection (%s)', (
 
   const callbackRequest = (callback: URL) =>
     fetch(callback.pathname + callback.search, { headers: { Cookie: admin.cookie } });
+
+  it('reconnects only the owner and preserves identity on disconnect', async () => {
+    const signInOptions = { mockFetch: mode === 'HTTP' ? globalThis.fetch : mock.fetch };
+    const supplied = await signInWithNotion(fetch, mock, signInOptions);
+    const owner = db.select().from(schema.users).get();
+    const credential = db.select().from(schema.upstreamCredentials).get();
+
+    mock.self = { type: 'person', id: 'ca12cf00-20c9-42c0-b823-34f73167ebe3' };
+    const denied = await callbackRequest(await begin());
+    expect(denied.headers.get('Location')).toBe(
+      '/ui/?connect_error=notion&reason=different_account',
+    );
+    expect(db.select().from(schema.upstreamCredentials).get()).toEqual(credential);
+
+    mock.self = { type: 'person', id: MOCK_NOTION_PERSON_ID };
+    const reconnected = await callbackRequest(await begin());
+    expect(reconnected.headers.get('Location')).toBe('/ui/?connected=notion');
+    expect(db.select().from(schema.upstreamCredentials).get()?.encryptedBlob).not.toBe(
+      credential?.encryptedBlob,
+    );
+
+    expect((await fetch(disconnect, post())).status).toBe(200);
+    expect(db.select().from(schema.upstreamCredentials).all()).toEqual([]);
+    expect(db.select().from(schema.users).get()).toEqual(owner);
+    expect((await fetch('/api/session', { headers: { Cookie: supplied.cookie } })).status).toBe(
+      200,
+    );
+    await signInWithNotion(fetch, mock, signInOptions);
+    expect(db.select().from(schema.upstreamCredentials).get()?.status).toBe('active');
+  });
 
   it('connects, advertises tools, refreshes and disconnects with the original login', async () => {
     expect((await fetch(connect, { method: 'POST' })).status).toBe(401);
@@ -337,7 +371,7 @@ describe('Notion disconnect upstream revocation (in-process)', () => {
         upstream,
       }),
     );
-    admin = await setupAdmin(fetch);
+    admin = await setupAdmin({ db }, now);
   });
 
   afterEach(async () => {

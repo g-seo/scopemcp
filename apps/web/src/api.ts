@@ -14,13 +14,32 @@ export async function api<T>(
   return { status: response.status, data: (await response.json()) as T };
 }
 
-type Session = { user: { id: string; email: string }; csrfToken: string };
+export type Session = { user: { id: string; label: string }; csrfToken: string };
+
+export function signInNextPath(): string {
+  const next = new URLSearchParams(window.location.search).get('next');
+  if (!next?.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) return '/ui/';
+  const target = URL.parse(next, window.location.origin);
+  if (
+    target?.origin === window.location.origin &&
+    (target.pathname === '/authorize' || target.pathname.startsWith('/ui/'))
+  ) {
+    return target.pathname + target.search;
+  }
+  return '/ui/';
+}
+
+export type SetupStatus = { required: boolean; link: boolean };
+export type NotionAuthorization = { authorizationUrl: string };
 
 export async function loadSession() {
   const { status, data } = await api<Session>('/api/session');
   if (status === 401) {
     const next = window.location.pathname + window.location.search;
-    window.location.replace(`/ui/login?next=${encodeURIComponent(next)}`);
+    const setup = await api<SetupStatus>('/api/setup');
+    if (setup.status !== 200) throw new Error('Cannot check setup status');
+    const page = setup.data.required ? 'setup' : 'login';
+    window.location.replace(`/ui/${page}?next=${encodeURIComponent(next)}`);
     return null;
   }
   if (status !== 200) throw new Error('Session unavailable');
@@ -55,7 +74,7 @@ export function serviceName(adapterId: string, adapters: readonly AdapterStatus[
   );
 }
 
-/** Korean messages for rule save failures returned by the scope save endpoints. */
+/** Messages for rule save failures returned by the scope save endpoints. */
 export function saveErrorMessage(error: string | undefined): string {
   switch (error) {
     case 'resource_unverified':

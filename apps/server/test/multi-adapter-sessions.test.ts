@@ -151,7 +151,7 @@ beforeEach(async () => {
     fetch: dispatcher.fetch,
     google: googleConfig(google),
   });
-  admin = await setupAdmin(app.fetch);
+  admin = await setupAdmin(app);
   ({ userId } = seedNotion(app, notion, now));
   expect(await connectDrive(app.fetch, admin, google, 'subject-admin')).toBe(
     '/ui/?connected=gdrive',

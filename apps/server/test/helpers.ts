@@ -1,21 +1,32 @@
+import { randomUUID } from 'node:crypto';
 import { gdriveAdapter } from '@scopemcp/adapter-gdrive';
 import { notionAdapter } from '@scopemcp/adapter-notion';
-import { AdapterRegistry, loadVaultKeyring, schema, type VaultKeyring } from '@scopemcp/core';
+import {
+  AdapterRegistry,
+  accountKeyHash,
+  type Database,
+  loadVaultKeyring,
+  schema,
+  type VaultKeyring,
+} from '@scopemcp/core';
 import { openDatabase } from '@scopemcp/core/node';
 import type { Hono } from 'hono';
 import { expect } from 'vitest';
-import type { startMockNotionUpstream } from '../../../packages/core/test/support/mock-notion-upstream.js';
+import {
+  MOCK_NOTION_PERSON_ID,
+  type MockNotionUpstream,
+} from '../../../packages/core/test/support/mock-notion-upstream.js';
 import { createApp, createSessionCaps } from '../src/app.js';
 import type { GoogleConfig } from '../src/config.js';
 import type { McpToolHandler, UiResource } from '../src/mcp-extensions.js';
 import { nodeUi } from '../src/node-ui.js';
 import type { ProtocolLogger } from '../src/protocol-debug.js';
-import { hashPassword, pkceChallengeS256, randomToken } from '../src/security.js';
+import { pkceChallengeS256, randomToken, sha256Hex } from '../src/security.js';
 import { createUpstreamServices } from '../src/upstream.js';
 
 export type Fetcher = (path: string, init?: RequestInit) => Promise<Response>;
 export const BASE = 'http://127.0.0.1:3000';
-export const ADMIN = { email: 'admin@example.com', password: 'correct horse battery staple' };
+export const TEST_SETUP_CODE = 'test-setup-code-41b8fa';
 export const REDIRECT_URI = 'https://claude.ai/api/mcp/auth_callback';
 export const TOOLS_LIST = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
 
@@ -34,6 +45,7 @@ export function makeApp({
   publicBaseUrl = BASE,
   webDist = '.',
   notionMcpUrl,
+  setupCode,
   fetch,
   vaultKeyring = loadVaultKeyring({ databasePath: dbPath }),
   transportSessionLimitPerUser,
@@ -53,6 +65,7 @@ export function makeApp({
   publicBaseUrl?: string;
   webDist?: string;
   notionMcpUrl?: string;
+  setupCode?: string;
   fetch?: typeof globalThis.fetch;
   transportSessionLimitPerUser?: number;
   debugProtocol?: boolean;
@@ -78,6 +91,7 @@ export function makeApp({
     now: clock,
     approvalTtlMs,
     notionMcpUrl,
+    setupCode,
     upstream,
     sessionCaps,
     transportSessionLimitPerUser,
@@ -101,20 +115,81 @@ export function form(body: URLSearchParams, headers?: RequestInit['headers']): R
   return { method: 'POST', headers, body };
 }
 
-export function sessionCookie(response: Response): string {
-  const cookie = response.headers.getSetCookie()[0]?.split(';')[0];
-  if (!cookie) throw new Error('Expected a session cookie');
+export function sessionCookie(response: Response, name = 'scopemcp_session'): string {
+  const cookie = response.headers
+    .getSetCookie()
+    .find((value) => value.startsWith(`${name}=`))
+    ?.split(';')[0];
+  if (!cookie) throw new Error(`Expected a ${name} cookie`);
   return cookie;
 }
 
-export async function setupAdmin(fetch: Fetcher) {
-  const response = await fetch('/api/setup', json(ADMIN));
-  expect(response.status).toBe(201);
+function seedHuman(db: Database, notionUserIdHash: string, now: number) {
+  const owner = db
+    .insert(schema.users)
+    .values({ id: randomUUID(), notionUserIdHash, createdAt: now })
+    .onConflictDoUpdate({ target: schema.users.notionUserIdHash, set: { notionUserIdHash } })
+    .returning({ id: schema.users.id })
+    .get();
+  if (!owner) throw new Error('Missing test owner');
+  const token = randomToken();
+  const csrfToken = randomToken();
+  db.insert(schema.webUiSessions)
+    .values({
+      sessionHash: sha256Hex(token),
+      userId: owner.id,
+      csrfSecret: csrfToken,
+      expiresAt: now + 7 * 24 * 60 * 60 * 1000,
+    })
+    .run();
+  return { cookie: `scopemcp_session=${token}`, csrfToken, id: owner.id };
+}
+
+export function setupAdmin({ db }: { db: Database }, now = Date.now()) {
+  return seedHuman(db, accountKeyHash(MOCK_NOTION_PERSON_ID), now);
+}
+
+export async function beginNotionSignIn(
+  fetch: Fetcher,
+  mock: MockNotionUpstream,
+  {
+    setupCode,
+    next,
+    mockFetch = mock.fetch,
+  }: {
+    setupCode?: string;
+    next?: string;
+    mockFetch?: typeof mock.fetch;
+  } = {},
+) {
+  const response = await fetch(
+    setupCode === undefined ? '/api/sign-in' : '/api/setup',
+    json({ setupCode, next }),
+  );
+  expect(response.status).toBe(200);
+  const { authorizationUrl } = (await response.json()) as { authorizationUrl: string };
+  const redirect = await mockFetch(authorizationUrl, { redirect: 'manual' });
+  expect(redirect.status).toBe(302);
+  const callback = new URL(redirect.headers.get('Location') ?? '');
+  return {
+    path: callback.pathname + callback.search,
+    binding: sessionCookie(response, 'scopemcp_signin'),
+  };
+}
+
+export async function signInWithNotion(
+  fetch: Fetcher,
+  mock: MockNotionUpstream,
+  options?: Parameters<typeof beginNotionSignIn>[2],
+) {
+  const { path, binding } = await beginNotionSignIn(fetch, mock, options);
+  const response = await fetch(path, { headers: { Cookie: binding } });
+  expect(response.status).toBe(302);
   const cookie = sessionCookie(response);
   const session = await fetch('/api/session', { headers: { Cookie: cookie } });
   expect(session.status).toBe(200);
   const { csrfToken } = (await session.json()) as { csrfToken: string };
-  return { cookie, csrfToken };
+  return { cookie, csrfToken, response };
 }
 
 export async function registerClient(
@@ -157,11 +232,7 @@ export function authorizeQuery(
   });
 }
 
-export async function approve(
-  fetch: Fetcher,
-  admin: Awaited<ReturnType<typeof setupAdmin>>,
-  params: URLSearchParams,
-) {
+export async function approve(fetch: Fetcher, admin: Human, params: URLSearchParams) {
   const body = new URLSearchParams(params);
   body.set('action', 'approve');
   body.set('csrf_token', admin.csrfToken);
@@ -205,14 +276,13 @@ export type Tokens = {
   scope: string;
 };
 
-export async function obtainTokens(fetch: Fetcher, admin?: Awaited<ReturnType<typeof setupAdmin>>) {
-  const human = admin ?? (await setupAdmin(fetch));
-  return tokensFor(fetch, human, `${BASE}/mcp`);
+export async function obtainTokens(fetch: Fetcher, admin: Human) {
+  return tokensFor(fetch, admin, `${BASE}/mcp`);
 }
 
 export async function tokensFor(
   fetch: Fetcher,
-  human: Awaited<ReturnType<typeof setupAdmin>>,
+  human: Human,
   resource: string | null,
   registered?: Awaited<ReturnType<typeof registerClient>>,
 ) {
@@ -250,28 +320,11 @@ export function mcpAt(
 }
 
 type TestApp = ReturnType<typeof makeApp>;
-type Human = Awaited<ReturnType<typeof setupAdmin>>;
-type MockNotion = Awaited<ReturnType<typeof startMockNotionUpstream>>;
+type Human = Pick<ReturnType<typeof setupAdmin>, 'cookie' | 'csrfToken'>;
+type MockNotion = MockNotionUpstream;
 
-export async function loginOtherHuman(app: TestApp) {
-  const email = 'other@example.com';
-  const id = 'other-test-user';
-  app.db
-    .insert(schema.users)
-    .values({
-      id,
-      email,
-      createdAt: Date.now(),
-      passwordHash: await hashPassword(ADMIN.password),
-    })
-    .run();
-  const response = await app.fetch('/api/login', json({ email, password: ADMIN.password }));
-  expect(response.status).toBe(200);
-  const cookie = sessionCookie(response);
-  const session = await app.fetch('/api/session', { headers: { Cookie: cookie } });
-  expect(session.status).toBe(200);
-  const { csrfToken } = (await session.json()) as { csrfToken: string };
-  return { cookie, csrfToken, id };
+export function loginOtherHuman(app: TestApp) {
+  return seedHuman(app.db, accountKeyHash('other-test-person'), Date.now());
 }
 
 export function seedNotion(app: Omit<TestApp, 'sessionCaps'>, mock: MockNotion, now: number) {

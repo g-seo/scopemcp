@@ -71,7 +71,7 @@ describe('OAuth server', () => {
   });
 
   it('rejects a secret for a public client without consuming its code', async () => {
-    const admin = await setupAdmin(app.fetch);
+    const admin = await setupAdmin(app);
     const client = await registerClient(app.fetch);
     const keys = pkce();
     const code = await approve(app.fetch, admin, authorizeQuery(client, keys));
@@ -91,7 +91,7 @@ describe('OAuth server', () => {
     ['code_challenge_method', null],
     ['resource', 'https://evil.example/mcp'],
   ] as const)('rejects invalid authorization parameter %s=%s at both steps', async (key, value) => {
-    const admin = await setupAdmin(app.fetch);
+    const admin = await setupAdmin(app);
     const client = await registerClient(app.fetch);
     const params = authorizeQuery(client, pkce());
     if (value === null) params.delete(key);
@@ -109,8 +109,18 @@ describe('OAuth server', () => {
     expect(await app.db.$count(schema.oauthAuthorizationCodes)).toBe(0);
   });
 
+  it('preserves the consent request when a new owner needs to set up ScopeMCP', async () => {
+    const registered = await registerClient(app.fetch);
+    const original = `/authorize?${authorizeQuery(registered, pkce())}`;
+    const consent = await app.fetch(original);
+    expect(consent.status).toBe(401);
+    const page = await consent.text();
+    expect(page).toContain('Set up ScopeMCP to approve the connection.');
+    expect(page).toContain(`/ui/setup?next=${encodeURIComponent(original)}`);
+  });
+
   it('requires a Human Cookie for consent and approval', async () => {
-    const { client, admin, tokens } = await obtainTokens(app.fetch);
+    const { client, admin, tokens } = await obtainTokens(app.fetch, setupAdmin(app));
     const initialCodes = await app.db.$count(schema.oauthAuthorizationCodes);
     const params = authorizeQuery(client, pkce());
     const original = `/authorize?${params}`;
@@ -123,6 +133,7 @@ describe('OAuth server', () => {
       const page = await consent.text();
       expect(page).toContain('<html lang="en">');
       expect(page).toContain('Sign in to approve the connection.');
+      expect(page).toContain('Sign in with Notion');
       expect(page).toContain(`/ui/login?next=${encodeURIComponent(original)}`);
       expect((await app.fetch('/authorize/approve', form(approval, headers))).status).toBe(401);
     }
@@ -131,7 +142,7 @@ describe('OAuth server', () => {
   });
 
   it('rejects missing and forged consent CSRF tokens', async () => {
-    const admin = await setupAdmin(app.fetch);
+    const admin = await setupAdmin(app);
     const client = await registerClient(app.fetch);
     const params = authorizeQuery(client, pkce(), { action: 'approve' });
     for (const csrfToken of [null, 'forged']) {
@@ -146,7 +157,7 @@ describe('OAuth server', () => {
   });
 
   it('renders escaped consent details and denies consent without issuing a code', async () => {
-    const admin = await setupAdmin(app.fetch);
+    const admin = await setupAdmin(app);
     const redirectUri = 'https://claude.ai/cb?keep=1';
     const registration = await app.fetch(
       '/register',
@@ -193,7 +204,7 @@ describe('OAuth server', () => {
     ['resource', 'https://evil.example/mcp', 'invalid_target'],
   ])('rejects %s at exchange and burns the code', async (parameter, value, error) => {
     if (!parameter || !value || !error) throw new Error('Invalid test case');
-    const admin = await setupAdmin(app.fetch);
+    const admin = await setupAdmin(app);
     const client = await registerClient(app.fetch);
     const keys = pkce();
     const code = await approve(app.fetch, admin, authorizeQuery(client, keys));
@@ -212,7 +223,7 @@ describe('OAuth server', () => {
     let now = Date.now();
     app.db.$client.close();
     app = makeApp({ clock: () => now });
-    const admin = await setupAdmin(app.fetch);
+    const admin = await setupAdmin(app);
     const client = await registerClient(app.fetch);
     const keys = pkce();
     const code = await approve(app.fetch, admin, authorizeQuery(client, keys));
@@ -222,7 +233,7 @@ describe('OAuth server', () => {
   });
 
   it('revokes the authorization code family on reuse', async () => {
-    const admin = await setupAdmin(app.fetch);
+    const admin = await setupAdmin(app);
     const client = await registerClient(app.fetch);
     const keys = pkce();
     const code = await approve(
@@ -242,7 +253,7 @@ describe('OAuth server', () => {
 
   describe('refresh token rotation', () => {
     it('revokes both generations of access tokens and the latest refresh token on replay', async () => {
-      const first = await obtainTokens(app.fetch);
+      const first = await obtainTokens(app.fetch, setupAdmin(app));
       const clientId = first.client.clientId;
       const rotate = (token: string, extra: Record<string, string> = {}) =>
         app.fetch(

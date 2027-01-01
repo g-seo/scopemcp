@@ -1,32 +1,35 @@
-import { type FormEvent, useState } from 'react';
-import { api } from '../api.js';
-
-function nextPath(): string {
-  const next = new URLSearchParams(window.location.search).get('next');
-  if (!next?.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) {
-    return '/ui/';
-  }
-  const target = new URL(next, window.location.origin);
-  return target.origin === window.location.origin ? target.href : '/ui/';
-}
+import { useEffect, useState } from 'react';
+import { api, type NotionAuthorization, type SetupStatus, signInNextPath } from '../api.js';
 
 export function LoginPage() {
+  const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const next = signInNextPath();
+  const setupPath = `/ui/setup?next=${encodeURIComponent(next)}`;
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const fields = new FormData(event.currentTarget);
+  useEffect(() => {
+    api<SetupStatus>('/api/setup')
+      .then(({ status, data }) => {
+        if (status !== 200) throw new Error();
+        if (data.required) window.location.replace(setupPath);
+        else setReady(true);
+      })
+      .catch(() => setError('Cannot check setup status.'));
+  }, [setupPath]);
+
+  async function signIn() {
     setBusy(true);
     setError('');
     try {
-      const { status } = await api('/api/login', {
+      const { status, data } = await api<NotionAuthorization>('/api/sign-in', {
         method: 'POST',
-        body: { email: fields.get('email'), password: fields.get('password') },
+        body: { next },
       });
-      if (status === 200) window.location.assign(nextPath());
+      if (status === 200) window.location.assign(data.authorizationUrl);
+      else if (status === 409) window.location.replace(setupPath);
       else if (status === 429) setError('Too many sign-in attempts. Try again later.');
-      else setError('Check your email and password.');
+      else setError('Could not start Notion sign-in. Try again.');
     } catch {
       setError('Cannot reach the server.');
     } finally {
@@ -38,29 +41,11 @@ export function LoginPage() {
     <main>
       <h1>Sign in to ScopeMCP</h1>
       {error && <p role="alert">{error}</p>}
-      <form onSubmit={submit}>
-        <p>
-          <label>
-            Email{' '}
-            <input name="email" type="email" autoComplete="username" maxLength={254} required />
-          </label>
-        </p>
-        <p>
-          <label>
-            Password{' '}
-            <input
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              maxLength={1024}
-              required
-            />
-          </label>
-        </p>
-        <button type="submit" disabled={busy}>
-          Sign in
+      {ready && (
+        <button type="button" disabled={busy} onClick={signIn}>
+          Sign in with Notion
         </button>
-      </form>
+      )}
     </main>
   );
 }

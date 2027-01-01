@@ -1,20 +1,22 @@
 import { type FormEvent, useEffect, useState } from 'react';
-import { api } from '../api.js';
+import { api, type NotionAuthorization, type SetupStatus, signInNextPath } from '../api.js';
 
 export function SetupPage() {
-  const [ready, setReady] = useState(false);
+  const [setup, setSetup] = useState<SetupStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const next = signInNextPath();
+  const login = `/ui/login?next=${encodeURIComponent(next)}`;
 
   useEffect(() => {
-    api<{ required: boolean }>('/api/setup')
+    api<SetupStatus>('/api/setup')
       .then(({ status, data }) => {
         if (status !== 200) throw new Error();
-        if (data.required) setReady(true);
-        else window.location.replace('/ui/login');
+        if (data.required) setSetup(data);
+        else window.location.replace(login);
       })
       .catch(() => setError('Cannot check setup status.'));
-  }, []);
+  }, [login]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -22,13 +24,17 @@ export function SetupPage() {
     setBusy(true);
     setError('');
     try {
-      const { status } = await api('/api/setup', {
+      const { status, data } = await api<NotionAuthorization>('/api/setup', {
         method: 'POST',
-        body: { email: fields.get('email'), password: fields.get('password') },
+        body: { setupCode: fields.get('setupCode'), next },
       });
-      if (status === 201) window.location.assign('/ui/');
-      else if (status === 409) window.location.assign('/ui/login');
-      else setError('Cannot create the admin account. Check what you entered.');
+      if (status === 200) window.location.assign(data.authorizationUrl);
+      else if (status === 403) setError('The setup code is incorrect.');
+      else if (status === 409) window.location.replace(login);
+      else if (status === 429) setError('Too many attempts. Try again later.');
+      else if (status === 503) {
+        setError('Setup is unavailable until the server operator sets the SETUP_CODE secret.');
+      } else setError('Could not start Notion sign-in. Try again.');
     } catch {
       setError('Cannot reach the server.');
     } finally {
@@ -38,31 +44,22 @@ export function SetupPage() {
 
   return (
     <main>
-      <h1>Create admin account</h1>
+      <h1>Set up ScopeMCP</h1>
       {error && <p role="alert">{error}</p>}
-      {ready && (
+      {setup && (
         <form onSubmit={submit}>
+          <p>Get the setup code from your server operator or the server startup console.</p>
+          {setup.link && (
+            <p>Sign in with Notion to link your existing account and keep your data.</p>
+          )}
           <p>
             <label>
-              Email{' '}
-              <input name="email" type="email" autoComplete="username" maxLength={254} required />
-            </label>
-          </p>
-          <p>
-            <label>
-              Password (at least 12 characters){' '}
-              <input
-                name="password"
-                type="password"
-                autoComplete="new-password"
-                minLength={12}
-                maxLength={1024}
-                required
-              />
+              Setup code{' '}
+              <input name="setupCode" type="password" autoComplete="off" maxLength={512} required />
             </label>
           </p>
           <button type="submit" disabled={busy}>
-            Create account
+            Continue with Notion
           </button>
         </form>
       )}

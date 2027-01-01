@@ -6,6 +6,9 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type NodeDatabase, openDatabase } from '../src/db/node.js';
 
+import { createLegacyDatabase, readOwnedRows } from './support/legacy-database.js';
+import { LEGACY_CREATED_AT, LEGACY_USER_ID } from './support/legacy-owner-fixture.js';
+
 const now = 1_700_000_000_000;
 
 function seedSession(db: NodeDatabase, id: string, externalKey: string) {
@@ -44,7 +47,7 @@ describe('openDatabase', () => {
     dir = mkdtempSync(join(tmpdir(), 'scopemcp-'));
     db = openDatabase(join(dir, 'nested', 'test.db'));
     db.insert(schema.users)
-      .values({ id: 'u1', email: 'alice@example.com', passwordHash: 'x', createdAt: now })
+      .values({ id: 'u1', notionUserIdHash: 'test-owner', createdAt: now })
       .run();
   });
 
@@ -88,4 +91,42 @@ describe('openDatabase', () => {
       actions: ['read'],
     });
   });
+});
+
+it('upgrades a database at 0002 and preserves every owned row', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'scopemcp-legacy-'));
+  try {
+    const path = join(dir, 'legacy.db');
+    const before = createLegacyDatabase(path);
+    const db = openDatabase(path);
+    try {
+      expect(db.$client.pragma('foreign_keys', { simple: true })).toBe(1);
+      expect(db.$client.pragma('foreign_key_check')).toEqual([]);
+      expect(readOwnedRows(db.$client)).toEqual(before);
+      expect(db.select().from(schema.users).get()).toEqual({
+        id: LEGACY_USER_ID,
+        email: 'legacy@example.com',
+        passwordHash: 'legacy-password-hash',
+        notionUserIdHash: null,
+        createdAt: LEGACY_CREATED_AT,
+      });
+      const linked = { notionUserIdHash: 'unique-hash', createdAt: now };
+      db.insert(schema.users)
+        .values({ id: 'linked', ...linked })
+        .run();
+      expect(
+        db.select().from(schema.users).where(eq(schema.users.id, 'linked')).get(),
+      ).toMatchObject({ email: null, passwordHash: null });
+      expect(() =>
+        db
+          .insert(schema.users)
+          .values({ id: 'duplicate', ...linked })
+          .run(),
+      ).toThrow();
+    } finally {
+      db.$client.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

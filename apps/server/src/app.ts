@@ -7,6 +7,7 @@ import { registerBindRoutes } from './bind.js';
 import { registerControlPlane } from './control-plane.js';
 import { RESERVED_TOOL_NAMES, registerMcp } from './mcp.js';
 import { type McpToolHandler, type UiResource, validateExtensions } from './mcp-extensions.js';
+import { registerNotionSignIn } from './notion-sign-in.js';
 import { registerOAuth } from './oauth.js';
 import { type ProtocolLogger, resolveProtocolLogger } from './protocol-debug.js';
 import { createSessionCaps, type SessionCapsStore } from './session-caps.js';
@@ -28,6 +29,7 @@ export interface AppDependencies {
   mcpTools?: readonly McpToolHandler[];
   uiResources?: readonly UiResource[];
   notionMcpUrl?: string;
+  setupCode?: string;
   /**
    * Maximum signed-session transport records kept per user, shared across all of that
    * user's OAuth clients. The oldest record is evicted first.
@@ -42,10 +44,14 @@ export interface AppDependencies {
 export const TRANSPORT_SESSION_LIMIT_PER_USER = 1_000;
 
 export type GatewayContext = Required<
-  Omit<AppDependencies, 'registerUi' | 'notionMcpUrl' | 'debugProtocol' | 'protocolLogger'>
+  Omit<
+    AppDependencies,
+    'registerUi' | 'notionMcpUrl' | 'debugProtocol' | 'protocolLogger' | 'setupCode'
+  >
 > & {
   mcpResource: string;
   notionMcpUrl?: string;
+  setupCode?: string;
   /** Present only when protocol diagnostics are enabled. */
   protocolLog: ProtocolLogger | null;
 };
@@ -62,6 +68,7 @@ export function createApp({
   mcpTools = [],
   uiResources = [],
   notionMcpUrl,
+  setupCode,
   transportSessionLimitPerUser = TRANSPORT_SESSION_LIMIT_PER_USER,
   debugProtocol = false,
   protocolLogger,
@@ -87,6 +94,7 @@ export function createApp({
     mcpTools,
     uiResources,
     notionMcpUrl,
+    setupCode,
     transportSessionLimitPerUser,
     protocolLog: resolveProtocolLogger(debugProtocol, protocolLogger),
   };
@@ -124,6 +132,7 @@ export function createApp({
   registerApprovalRoutes(app, ctx);
   registerFallbackSessionRoutes(app, ctx);
   registerSessionRoutes(app, ctx);
+  registerNotionSignIn(app, ctx);
   registerOAuth(app, ctx);
   registerMcp(app, ctx);
 

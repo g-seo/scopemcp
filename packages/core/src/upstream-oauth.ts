@@ -54,7 +54,7 @@ export class UpstreamOAuthStateError extends Error {
   }
 }
 
-interface PendingAuthorization {
+export interface PendingAuthorization {
   /** Missing in states created before static Google OAuth existed, which were all DCR. */
   kind?: UpstreamAuthorization['kind'];
   codeVerifier: string;
@@ -276,21 +276,17 @@ export class UpstreamConnector {
     };
   }
 
-  async begin({
-    userId,
-    adapterId,
+  async prepareAuthorization({
     mcpEndpoint,
     redirectUri,
     scopes,
     auth = { kind: 'oauth21_dcr' },
   }: {
-    userId: string;
-    adapterId: string;
     mcpEndpoint: string;
     redirectUri: string;
     scopes: readonly string[];
     auth?: UpstreamAuthorization;
-  }): Promise<{ authorizationUrl: string }> {
+  }): Promise<{ authorizationUrl: string; state: string; pending: PendingAuthorization }> {
     if (auth?.kind !== 'oauth2_gcp' && auth?.kind !== 'oauth21_dcr') {
       throw new Error('Unsupported upstream authorization');
     }
@@ -306,6 +302,33 @@ export class UpstreamConnector {
       mcpEndpoint,
       redirectUri,
     };
+    const params = new URLSearchParams({
+      response_type: 'code',
+      client_id: prepared.client.clientId,
+      redirect_uri: redirectUri,
+      code_challenge: createHash('sha256').update(codeVerifier).digest('base64url'),
+      code_challenge_method: 'S256',
+      state,
+    });
+    if (prepared.resource !== null) params.set('resource', prepared.resource);
+    if (scopes.length) params.set('scope', scopes.join(' '));
+    if (prepared.kind === 'oauth2_gcp') {
+      params.set('access_type', 'offline');
+      params.set('prompt', 'consent');
+    }
+    for (const [key, value] of params) authorization.searchParams.set(key, value);
+    return { authorizationUrl: authorization.href, state, pending };
+  }
+
+  async begin({
+    userId,
+    adapterId,
+    ...options
+  }: Parameters<UpstreamConnector['prepareAuthorization']>[0] & {
+    userId: string;
+    adapterId: string;
+  }): Promise<{ authorizationUrl: string }> {
+    const { authorizationUrl, state, pending } = await this.prepareAuthorization(options);
     const { keyId, blob } = this.vault.encrypt(userId, `oauth_state:${adapterId}`, pending);
     const now = this.now();
     this.db.transaction((tx) => {
@@ -325,22 +348,52 @@ export class UpstreamConnector {
         .run();
     });
 
-    const params = new URLSearchParams({
-      response_type: 'code',
-      client_id: prepared.client.clientId,
-      redirect_uri: redirectUri,
-      code_challenge: createHash('sha256').update(codeVerifier).digest('base64url'),
-      code_challenge_method: 'S256',
-      state,
-    });
-    if (prepared.resource !== null) params.set('resource', prepared.resource);
-    if (scopes.length) params.set('scope', scopes.join(' '));
-    if (prepared.kind === 'oauth2_gcp') {
-      params.set('access_type', 'offline');
-      params.set('prompt', 'consent');
+    return { authorizationUrl };
+  }
+
+  async exchangeAuthorization(
+    pending: PendingAuthorization,
+    { code, iss }: { code: string; iss?: string },
+  ): Promise<UpstreamCredentials> {
+    const gcp = pending.kind === 'oauth2_gcp';
+    if ((iss !== undefined || pending.issParameterSupported === true) && iss !== pending.issuer) {
+      throw new UpstreamOAuthStateError();
     }
-    for (const [key, value] of params) authorization.searchParams.set(key, value);
-    return { authorizationUrl: authorization.href };
+    const params: Record<string, string> = {
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: pending.redirectUri,
+      code_verifier: pending.codeVerifier,
+    };
+    if (pending.resource !== null) params.resource = pending.resource;
+    const response = await tokenRequest(
+      this.fetch,
+      pending.tokenEndpoint,
+      pending.client,
+      params,
+      this.requestTimeoutMs,
+    );
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error('Upstream authorization code exchange failed');
+    }
+    const data = await parseTokenJson(response);
+    const tokens = normalizeTokenResponse(data, this.now);
+    // The raw ID token, subject and email are discarded; only the fingerprint is kept.
+    const fingerprint = gcp
+      ? accountKeyHash(await this.verifyGoogleIdToken(data.id_token, pending.client.clientId))
+      : undefined;
+    const { client, tokenEndpoint, resource, mcpEndpoint } = pending;
+    return {
+      ...tokens,
+      client,
+      tokenEndpoint,
+      resource,
+      mcpEndpoint,
+      revocationEndpoint: pending.revocationEndpoint ?? null,
+      ...(fingerprint !== undefined && { accountKeyHash: fingerprint }),
+      connectionId: randomBytes(16).toString('hex'),
+    };
   }
 
   async complete({
@@ -350,12 +403,15 @@ export class UpstreamConnector {
     code,
     iss,
     onAccountChanged,
+    verifyAccount,
   }: {
     userId: string;
     adapterId: string;
     state: string;
     code: string;
     iss?: string;
+    /** Verifies the fresh credential before saving it. Throwing discards the credential. */
+    verifyAccount?: (credentials: UpstreamCredentials) => Promise<void>;
     /**
      * Runs inside the transaction that saves the new credential, only when the account is not
      * proven to be the same (accountChanged: true). Throwing rolls the whole completion back.
@@ -387,34 +443,9 @@ export class UpstreamConnector {
         row.keyId,
         row.encryptedBlob,
       ) as PendingAuthorization;
-      const gcp = pending.kind === 'oauth2_gcp';
-      if ((iss !== undefined || pending.issParameterSupported === true) && iss !== pending.issuer) {
-        throw new UpstreamOAuthStateError();
-      }
-      const params: Record<string, string> = {
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: pending.redirectUri,
-        code_verifier: pending.codeVerifier,
-      };
-      if (pending.resource !== null) params.resource = pending.resource;
-      const response = await tokenRequest(
-        this.fetch,
-        pending.tokenEndpoint,
-        pending.client,
-        params,
-        this.requestTimeoutMs,
-      );
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error('Upstream authorization code exchange failed');
-      }
-      const data = await parseTokenJson(response);
-      const tokens = normalizeTokenResponse(data, this.now);
-      // The raw ID token, subject and email are discarded; only the fingerprint is kept.
-      const fingerprint = gcp
-        ? accountKeyHash(await this.verifyGoogleIdToken(data.id_token, pending.client.clientId))
-        : undefined;
+      const credentials = await this.exchangeAuthorization(pending, { code, iss });
+      if (verifyAccount) await verifyAccount(credentials);
+      const fingerprint = credentials.accountKeyHash;
       return this.db.transaction((tx) => {
         if (
           !claimUpstreamOauthState(tx, { userId, adapterId, stateHash: claim }) ||
@@ -428,22 +459,7 @@ export class UpstreamConnector {
         } catch (error) {
           if (!(error instanceof VaultDecryptionError)) throw error;
         }
-        const { client, tokenEndpoint, resource, mcpEndpoint } = pending;
-        this.vault.saveCredentials(
-          userId,
-          adapterId,
-          {
-            ...tokens,
-            client,
-            tokenEndpoint,
-            resource,
-            mcpEndpoint,
-            revocationEndpoint: pending.revocationEndpoint ?? null,
-            ...(fingerprint !== undefined && { accountKeyHash: fingerprint }),
-            connectionId: randomBytes(16).toString('hex'),
-          },
-          this.now(),
-        );
+        this.vault.saveCredentials(userId, adapterId, credentials, this.now());
         tx.delete(states).where(owned).run();
         // Only a verified fingerprint that matches the prior credential proves the same account.
         const accountChanged =

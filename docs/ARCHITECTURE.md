@@ -318,8 +318,9 @@ sequenceDiagram
 -- 1. 사용자 및 Human Control Plane 세션 (초기 1인 셀프호스팅 + 멀티유저 확장 대비)
 CREATE TABLE users (
   id                 TEXT PRIMARY KEY,
-  email              TEXT UNIQUE NOT NULL,
-  password_hash      TEXT NOT NULL,
+  email              TEXT UNIQUE,
+  password_hash      TEXT,
+  notion_user_id_hash TEXT UNIQUE,
   created_at         INTEGER NOT NULL
 );
 

@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
-import { type AdapterStatus, api, type GatewayStatus } from '../api.js';
+import { type AdapterStatus, api, type GatewayStatus, type Session } from '../api.js';
 import { OnboardingChecklist } from '../components/OnboardingChecklist.js';
 
-type Session = { user: { email: string }; csrfToken: string };
 type Status = GatewayStatus;
 
 const adapterStatusLabels: Record<string, string> = {
@@ -50,15 +49,17 @@ function AdapterNotice({
       </div>
     );
   }
-  if (!connected(adapter)) return null;
   if (adapter.id === 'notion') {
     return (
-      <p>
-        Disconnecting does not remove the connection in Notion. Remove ScopeMCP in Notion Settings
-        &gt; Connections.
-      </p>
+      <>
+        {connected(adapter) && (
+          <p>To remove the connection in Notion, open Notion Settings &gt; Connections.</p>
+        )}
+        <p>Signing in with Notion again reconnects Notion.</p>
+      </>
     );
   }
+  if (!connected(adapter)) return null;
   if (adapter.id === 'gdrive') {
     return (
       <div>
@@ -116,6 +117,7 @@ export function DashboardPage() {
     const url = new URL(window.location.href);
     url.searchParams.delete('connected');
     url.searchParams.delete('connect_error');
+    url.searchParams.delete('reason');
     window.history.replaceState(null, '', url);
     try {
       const response = await api<{ authorizationUrl: string }>(
@@ -157,13 +159,19 @@ export function DashboardPage() {
     <main>
       <h1>ScopeMCP</h1>
       {query.has('connected') && <p role="status">Connected.</p>}
-      {query.has('connect_error') && <p role="alert">Could not connect. Try again.</p>}
+      {query.has('connect_error') && (
+        <p role="alert">
+          {query.get('reason') === 'different_account'
+            ? 'Reconnect Notion with the same Notion account you sign in with.'
+            : 'Could not connect. Try again.'}
+        </p>
+      )}
       {error && <p role="alert">{error}</p>}
       {!session && !error && <p role="status">Checking</p>}
       {session && (
         <>
           <p>
-            {session.user.email}{' '}
+            {session.user.label}{' '}
             <button type="button" disabled={busy} onClick={logout}>
               Sign out
             </button>

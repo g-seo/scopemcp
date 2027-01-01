@@ -34,3 +34,23 @@ Drive scope rule.
 - `root` is an alias for the current account's My Drive, not a stable resource. Rule parsing
   rejects it. Only `browseScope` may resolve `root` (and My Drive URLs) to the concrete folder ID
   returned by live upstream metadata, and that concrete ID is what a rule stores.
+
+### 3. First-run setup and legacy owner linking require SETUP_CODE (#42)
+
+- Configure `SETUP_CODE` in the Node environment or as a Worker secret with at least 16
+  non-whitespace printable ASCII characters. When it is unset, Node generates a random code
+  of at least 32 characters and prints it only at startup while setup or linking is required.
+  Workers refuses setup until the secret is configured.
+- Verify codes by constant-time comparison of digests. Never log a submitted or configured
+  code. SQLite persists failure counters across restarts and evictions. Return HTTP 429 until
+  the rate-limit window passes and clear the failures when the owner links their account.
+
+### 4. The owner is the Notion person proven by notion-get-self (#42)
+
+- After a completed Notion MCP OAuth flow, call `notion-get-self` directly with the freshly
+  exchanged credential. Keep this tool outside the adapter's upstream allowlist.
+- Require a user with type `person` and a UUID `user.id`. Email, workspace ID, and values
+  supplied by the caller are never proof of identity. Store only SHA-256 of the canonical
+  lowercase UUID in `users.notion_user_id_hash`.
+- Dashboard reconnect must prove the same owner. Disconnect preserves the owner hash.
+  Password sign-in is removed. Legacy linking clears the email and password hash.

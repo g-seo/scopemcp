@@ -48,7 +48,7 @@ beforeEach(async () => {
     notionMcpUrl: mock.mcpUrl,
     fetch: mock.fetch,
   });
-  admin = await setupAdmin(app.fetch);
+  admin = await setupAdmin(app);
   seedNotion(app, mock, now);
   accessToken = (await obtainTokens(app.fetch, admin)).tokens.access_token;
   await bindConversation(app.fetch, accessToken, admin, A, scopeRule(root, true).selector);

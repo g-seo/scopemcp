@@ -5,6 +5,7 @@ import type { Context, Hono } from 'hono';
 import { html } from 'hono/html';
 import type { GatewayContext } from './app.js';
 import { checkCsrf, readHumanSession, readJson } from './control-plane.js';
+import { hasLinkedOwner } from './notion-sign-in.js';
 import {
   type AuthMethodClass,
   classifyAuthMethod,
@@ -459,11 +460,13 @@ export function registerOAuth(app: Hono, ctx: GatewayContext) {
     const session = readHumanSession(c, ctx);
     if (!session) {
       event.outcome = 'login_required';
-      const login = `/ui/login?next=${encodeURIComponent(url.pathname + url.search)}`;
+      const linked = hasLinkedOwner(ctx.db);
+      const login = `/ui/${linked ? 'login' : 'setup'}?next=${encodeURIComponent(url.pathname + url.search)}`;
       return c.html(
         html`<!doctype html><html lang="en"><meta charset="utf-8">
         <title>Sign in to ScopeMCP</title><main><h1>ScopeMCP</h1>
-        <p>Sign in to approve the connection.</p><a href="${login}">Sign in</a></main></html>`,
+        <p>${linked ? 'Sign in to approve the connection.' : 'Set up ScopeMCP to approve the connection.'}</p>
+        <a href="${login}">${linked ? 'Sign in with Notion' : 'Set up ScopeMCP'}</a></main></html>`,
         401,
       );
     }

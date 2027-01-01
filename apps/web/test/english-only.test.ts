@@ -6,11 +6,12 @@ const root = join(import.meta.dirname, '../../..');
 const webSource = 'apps/web/src';
 const index = 'apps/web/index.html';
 const oauth = 'apps/server/src/oauth.ts';
+const notionSignIn = 'apps/server/src/notion-sign-in.ts';
 const webFiles = readdirSync(join(root, webSource), { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile())
   .map((entry) => relative(root, join(entry.parentPath, entry.name)))
   .sort();
-const files = [index, ...webFiles, oauth];
+const files = [index, ...webFiles, oauth, notionSignIn];
 const hangul =
   /[\u1100-\u11FF\u3130-\u318F\uA960-\uA97F\uAC00-\uD7AF\uD7B0-\uD7FF\uFFA0-\uFFDC\p{Script=Hangul}]/u;
 
@@ -31,6 +32,7 @@ function hangulIn(text: string): string[] {
 it('scans the web entry point, web source tree, and OAuth pages', () => {
   expect(files).toContain(index);
   expect(files).toContain(oauth);
+  expect(files).toContain(notionSignIn);
   expect(webFiles.length).toBeGreaterThanOrEqual(10);
 });
 
@@ -43,7 +45,7 @@ it.each(files)('%s contains no Hangul and declares only English', (file) => {
     ([, doubleQuoted, singleQuoted, unquoted]) => doubleQuoted ?? singleQuoted ?? unquoted,
   );
   for (const language of languages) expect(language).toBe('en');
-  if (file === index) expect(languages).toEqual(['en']);
+  if (file === index || file === notionSignIn) expect(languages).toEqual(['en']);
   if (file === oauth) expect(languages).toEqual(['en', 'en']);
 });
 

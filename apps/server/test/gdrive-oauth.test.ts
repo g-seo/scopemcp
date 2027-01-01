@@ -192,7 +192,7 @@ async function requestExpansion(app: App, token: string, adapterId: string, sele
  * and leaves pending Drive and Notion approvals plus one closed Drive approval.
  */
 async function populate(app: App) {
-  const admin = await setupAdmin(app.fetch);
+  const admin = await setupAdmin(app);
   const { userId } = seedNotion(app, notion, now);
   expect(await connectDrive(app.fetch, admin, google, SUBJECT)).toBe('/ui/?connected=gdrive');
   const { tokens } = await tokensFor(app.fetch, admin, `${BASE}/mcp`);

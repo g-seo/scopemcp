@@ -162,7 +162,7 @@ afterEach(async () => {
 });
 
 async function login() {
-  admin = await setupAdmin(app.fetch);
+  admin = await setupAdmin(app);
   canaries.push(admin.csrfToken, admin.cookie, admin.cookie.split('=').slice(1).join('='));
   seedNotion(app, mock, Date.now());
 }

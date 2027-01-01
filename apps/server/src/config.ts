@@ -20,6 +20,7 @@ export interface Config {
   webDist: string;
   publicBaseUrl: string;
   notionMcpUrl?: string;
+  setupCode?: string;
   google?: GoogleConfig;
   approvalTtlMs: number;
   debugProtocol: boolean;
@@ -102,6 +103,14 @@ export function publicOrigin(value: string): string {
   return url.origin;
 }
 
+export function parseSetupCode(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (value.length < 16 || value.length > 512 || /[^\x21-\x7e]/.test(value)) {
+    throw new Error('SETUP_CODE must be 16 to 512 printable ASCII characters without whitespace');
+  }
+  return value;
+}
+
 export function sharedConfig(env: Record<string, string | undefined>) {
   const approvalTtlSeconds = Number(env.APPROVAL_TTL_SECONDS || APPROVAL_TTL_MS / 1000);
   if (
@@ -116,6 +125,7 @@ export function sharedConfig(env: Record<string, string | undefined>) {
   const debugProtocol = parseDebugProtocol(env.SCOPEMCP_DEBUG_PROTOCOL);
   return {
     notionMcpUrl,
+    setupCode: parseSetupCode(env.SETUP_CODE),
     ...(google !== undefined && { google }),
     debugProtocol,
     approvalTtlMs: approvalTtlSeconds * 1000,
