@@ -13,7 +13,7 @@ COPY apps/worker/package.json apps/worker/
 RUN pnpm install --frozen-lockfile
 
 COPY . .
-RUN pnpm build && pnpm --filter @scopemcp/server deploy --prod --legacy /out
+RUN pnpm build && pnpm --filter @scopemcp/server pm deploy --prod --legacy /out
 
 FROM node:24-bookworm-slim
 ENV NODE_ENV=production \
