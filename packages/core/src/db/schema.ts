@@ -1,5 +1,6 @@
-import { desc } from 'drizzle-orm';
+import { desc, sql } from 'drizzle-orm';
 import {
+  check,
   index,
   integer,
   primaryKey,
@@ -277,4 +278,15 @@ export const onboardingMilestones = sqliteTable(
     firstSeenAt: integer('first_seen_at').notNull(),
   },
   (t) => [primaryKey({ columns: [t.userId, t.milestone] })],
+);
+
+// Workers origin pinned at first setup when PUBLIC_BASE_URL is unset (Decision #8).
+export const instanceSettings = sqliteTable(
+  'instance_settings',
+  {
+    id: integer('id').primaryKey(),
+    publicOrigin: text('public_origin').notNull(),
+    pinnedAt: integer('pinned_at').notNull(),
+  },
+  (t) => [check('instance_settings_singleton', sql`${t.id} = 1`)],
 );

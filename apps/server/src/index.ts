@@ -14,4 +14,6 @@ export type {
   McpToolHandler,
   UiResource,
 } from './mcp-extensions.js';
+export { createOriginPinningApp } from './origin-pin.js';
+export { setupBlockedResponse } from './setup-blocked.js';
 export { createUpstreamServices } from './upstream.js';

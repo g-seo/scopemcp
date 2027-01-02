@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { notionAdapter } from '@scopemcp/adapter-notion';
 import { schema } from '@scopemcp/core';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { scopeRule } from '../../../packages/adapter-notion/test/support/notion-workspace.js';
 import {
   createLegacyDatabase,
   readOwnedRows,
@@ -20,13 +21,20 @@ import {
 import { sha256Hex } from '../src/security.js';
 import {
   authorizeQuery,
+  BASE,
+  barrier,
   beginNotionSignIn,
+  bindConversation,
+  conversationCall,
   human,
   json,
   makeApp,
+  makeOriginPinningApp,
+  obtainTokens,
   pkce,
   registerClient,
   sessionCookie,
+  setupAdmin,
   signInWithNotion,
   TEST_SETUP_CODE,
 } from './helpers.js';
@@ -185,7 +193,13 @@ it('links a 0002 password-only owner in place and invalidates old web sessions',
   try {
     const path = join(dir, 'legacy.db');
     const before = createLegacyDatabase(path);
-    const upgraded = make(path);
+    const pinned = makeOriginPinningApp({
+      ...setup,
+      dbPath: path,
+      notionMcpUrl: mock.mcpUrl,
+      fetch: mock.fetch,
+    });
+    const upgraded = { db: pinned.db, fetch: pinned.fetchOn(BASE) };
     try {
       const oldCookie = `scopemcp_session=${LEGACY_WEB_TOKEN}`;
       const session = () => upgraded.fetch('/api/session', { headers: { Cookie: oldCookie } });
@@ -201,9 +215,13 @@ it('links a 0002 password-only owner in place and invalidates old web sessions',
       expect(await (await upgraded.fetch('/api/setup')).json()).toEqual({
         required: true,
         link: true,
+        setupCodeConfigured: true,
       });
       const admin = await signInWithNotion(upgraded.fetch, mock, setup);
       expect(admin.cookie).not.toBe(oldCookie);
+      expect(upgraded.db.select().from(schema.instanceSettings).all()).toEqual([
+        { id: 1, publicOrigin: BASE, pinnedAt: expect.any(Number) },
+      ]);
       expect(sessionCookie(admin.response)).toBe(admin.cookie);
       expect((await session()).status).toBe(401);
       expect(upgraded.db.select().from(schema.users).all()).toEqual([
@@ -233,4 +251,196 @@ it('links a 0002 password-only owner in place and invalidates old web sessions',
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe('origin pinning without PUBLIC_BASE_URL', () => {
+  const otherOrigin = 'https://other.example';
+
+  function makePinned(fetch: typeof globalThis.fetch = mock.fetch) {
+    return makeOriginPinningApp({ ...setup, notionMcpUrl: mock.mcpUrl, fetch });
+  }
+
+  it('blocks protocol routes before setup and only pins after a successful HTTPS or loopback setup', async () => {
+    const { db, fetchOn } = makePinned();
+    try {
+      for (const [path, method] of [
+        ['/.well-known/oauth-authorization-server', 'GET'],
+        ['/.well-known/oauth-protected-resource/mcp', 'GET'],
+        ['/authorize', 'GET'],
+        ['/authorize', 'POST'],
+        ['/register', 'POST'],
+        ['/token', 'POST'],
+        ['/mcp', 'POST'],
+        ['/mcp/p/test-profile', 'POST'],
+      ] as const) {
+        const response = await fetchOn(BASE)(path, { method });
+        expect(response.status, path).toBe(503);
+        expect(response.headers.has('WWW-Authenticate')).toBe(false);
+        const body = await response.text();
+        expect(body).not.toContain(BASE);
+        expect(JSON.parse(body)).toMatchObject({ error: 'setup_required' });
+      }
+      const insecure = await fetchOn('http://scopemcp.example.net')('/api/setup', json(setup));
+      expect(insecure.status).toBe(503);
+      expect(await insecure.json()).toMatchObject({ error: 'https_required' });
+      expect(db.select().from(schema.instanceSettings).all()).toEqual([]);
+
+      const wrongOrigin = await beginNotionSignIn(fetchOn(BASE), mock, setup);
+      const mismatched = await fetchOn(otherOrigin)(wrongOrigin.path, {
+        headers: { Cookie: wrongOrigin.binding },
+      });
+      expect(mismatched.status).toBe(400);
+      expect(mock.counts.codeExchange).toBe(0);
+      expect(db.select().from(schema.instanceSettings).all()).toEqual([]);
+
+      const failed = await beginNotionSignIn(fetchOn(BASE), mock, setup);
+      mock.self = { type: 'bot', id: MOCK_NOTION_PERSON_ID };
+      expect(
+        (await fetchOn(BASE)(failed.path, { headers: { Cookie: failed.binding } })).status,
+      ).toBe(403);
+      expect(db.select().from(schema.instanceSettings).all()).toEqual([]);
+    } finally {
+      db.$client.close();
+    }
+  });
+
+  it('uses the pinned origin for OAuth, bind, approval and Notion sign-in URLs on another origin', async () => {
+    const { db, fetchOn } = makePinned();
+    try {
+      const admin = await signInWithNotion(fetchOn(BASE), mock, setup);
+      const pin = [{ id: 1, publicOrigin: BASE, pinnedAt: expect.any(Number) }];
+      expect(db.select().from(schema.instanceSettings).all()).toEqual(pin);
+      const fetch = fetchOn(otherOrigin);
+      expect(await (await fetch('/.well-known/oauth-authorization-server')).json()).toMatchObject({
+        issuer: BASE,
+      });
+      expect(await (await fetch('/.well-known/oauth-protected-resource/mcp')).json()).toMatchObject(
+        {
+          resource: `${BASE}/mcp`,
+        },
+      );
+      const {
+        tokens: { access_token: token },
+      } = await obtainTokens(fetch, admin);
+      const conversation = 'v1.origin-pin';
+      const bind = await conversationCall(fetch, token, conversation, 'scope_setup');
+      expect(bind.text).toContain(`${BASE}/ui/bind?ticket=`);
+      expect(bind.text).not.toContain(otherOrigin);
+      await bindConversation(
+        fetch,
+        token,
+        admin,
+        conversation,
+        scopeRule(MOCK_NOTION_PERSON_ID, false).selector,
+      );
+      const approval = await conversationCall(
+        fetch,
+        token,
+        conversation,
+        'scope_request_expansion',
+        {
+          adapterId: 'notion',
+          selector: scopeRule(otherId, false).selector,
+          reason: 'Read another test page',
+        },
+      );
+      expect(
+        approval.result.structuredContent?.approvalUrl?.startsWith(`${BASE}/ui/approvals/`),
+      ).toBe(true);
+      const signIn = await fetch('/api/sign-in', json({}));
+      const { authorizationUrl } = (await signIn.json()) as { authorizationUrl: string };
+      expect(new URL(authorizationUrl).searchParams.get('redirect_uri')).toBe(
+        `${BASE}/api/auth/notion/callback`,
+      );
+      expect(db.select().from(schema.instanceSettings).all()).toEqual(pin);
+    } finally {
+      db.$client.close();
+    }
+  });
+
+  it('keeps the winning origin when a pending callback on another origin finishes later', async () => {
+    const exchangeStarted = barrier();
+    const releaseExchange = barrier();
+    let pauseNextExchange = true;
+    const { db, fetchOn } = makePinned(async (input, init) => {
+      const request = new Request(input, init);
+      if (pauseNextExchange && new URL(request.url).pathname === '/token') {
+        pauseNextExchange = false;
+        exchangeStarted.release();
+        await releaseExchange.promise;
+      }
+      return mock.fetch(request);
+    });
+    let slow: Promise<Response> | undefined;
+    try {
+      const first = await beginNotionSignIn(fetchOn(BASE), mock, setup);
+      const second = await beginNotionSignIn(fetchOn(otherOrigin), mock, setup);
+      slow = fetchOn(BASE)(first.path, { headers: { Cookie: first.binding } });
+      await Promise.race([
+        exchangeStarted.promise,
+        slow.then(() => {
+          throw new Error('Expected pending token exchange');
+        }),
+      ]);
+      expect(
+        (await fetchOn(otherOrigin)(second.path, { headers: { Cookie: second.binding } })).status,
+      ).toBe(302);
+      const pin = db.select().from(schema.instanceSettings).all();
+      const credentials = db.select().from(schema.upstreamCredentials).all();
+      expect(pin).toEqual([{ id: 1, publicOrigin: otherOrigin, pinnedAt: expect.any(Number) }]);
+      releaseExchange.release();
+      expect((await slow).status).toBe(409);
+      expect(db.select().from(schema.instanceSettings).all()).toEqual(pin);
+      expect(db.select().from(schema.upstreamCredentials).all()).toEqual(credentials);
+      expect(await db.$count(schema.webUiSessions)).toBe(1);
+    } finally {
+      releaseExchange.release();
+      await slow;
+      db.$client.close();
+    }
+  });
+
+  it('rolls back the pin, owner and credential if saving the first session fails', async () => {
+    const { db, fetchOn } = makePinned();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      db.$client.exec(`CREATE TRIGGER reject_first_session BEFORE INSERT ON web_ui_sessions
+        BEGIN SELECT RAISE(ABORT, 'test session failure'); END`);
+      const fetch = fetchOn(otherOrigin);
+      const { path, binding } = await beginNotionSignIn(fetch, mock, setup);
+      expect((await fetch(path, { headers: { Cookie: binding } })).status).toBe(500);
+      expect(await db.$count(schema.instanceSettings)).toBe(0);
+      expect(await db.$count(schema.users)).toBe(0);
+      expect(await db.$count(schema.upstreamCredentials)).toBe(0);
+    } finally {
+      log.mockRestore();
+      db.$client.close();
+    }
+  });
+
+  it('fails closed when a linked owner has no pin or explicit override', async () => {
+    const { db, fetchOn } = makePinned();
+    try {
+      setupAdmin({ db });
+      const fetch = fetchOn(BASE);
+      for (const path of [
+        '/healthz',
+        '/api/setup',
+        '/.well-known/oauth-authorization-server',
+        '/mcp',
+      ]) {
+        const response = await fetch(path);
+        expect(response.status).toBe(503);
+        expect(await response.json()).toEqual({
+          error: 'server_misconfigured',
+          message: expect.stringContaining('PUBLIC_BASE_URL'),
+        });
+      }
+      const ui = await fetch('/ui/');
+      expect(ui.status).toBe(503);
+      expect(ui.headers.get('Content-Type')).toContain('text/html');
+    } finally {
+      db.$client.close();
+    }
+  });
 });

@@ -20,6 +20,7 @@ import { createApp, createSessionCaps } from '../src/app.js';
 import type { GoogleConfig } from '../src/config.js';
 import type { McpToolHandler, UiResource } from '../src/mcp-extensions.js';
 import { nodeUi } from '../src/node-ui.js';
+import { createOriginPinningApp } from '../src/origin-pin.js';
 import type { ProtocolLogger } from '../src/protocol-debug.js';
 import { pkceChallengeS256, randomToken, sha256Hex } from '../src/security.js';
 import { createUpstreamServices } from '../src/upstream.js';
@@ -38,11 +39,10 @@ export function httpFetcher(baseUrl: string): Fetcher {
   return (path, init) => fetch(baseUrl + path, { ...init, redirect: 'manual' });
 }
 
-export function makeApp({
+function makeDependencies({
   dbPath = ':memory:',
   clock,
   approvalTtlMs,
-  publicBaseUrl = BASE,
   webDist = '.',
   notionMcpUrl,
   setupCode,
@@ -62,7 +62,6 @@ export function makeApp({
   vaultKeyring?: VaultKeyring;
   clock?: () => number;
   approvalTtlMs?: number;
-  publicBaseUrl?: string;
   webDist?: string;
   notionMcpUrl?: string;
   setupCode?: string;
@@ -83,9 +82,8 @@ export function makeApp({
     revocationTimeoutMs,
   });
   const sessionCaps = createSessionCaps(db);
-  const app = createApp({
+  return {
     db,
-    publicBaseUrl,
     adapters: new AdapterRegistry([notionAdapter, gdriveAdapter]),
     registerUi: nodeUi(webDist),
     now: clock,
@@ -99,8 +97,32 @@ export function makeApp({
     protocolLogger,
     mcpTools,
     uiResources,
-  });
+  };
+}
+
+type TestDependencies = NonNullable<Parameters<typeof makeDependencies>[0]>;
+
+export function makeApp({
+  publicBaseUrl = BASE,
+  ...options
+}: TestDependencies & { publicBaseUrl?: string } = {}) {
+  const deps = makeDependencies(options);
+  const app = createApp({ ...deps, publicBaseUrl });
+  const { db, upstream, sessionCaps } = deps;
   return { db, fetch: appFetcher(app), upstream, sessionCaps };
+}
+
+export function makeOriginPinningApp(options?: TestDependencies) {
+  const deps = makeDependencies(options);
+  const gateway = createOriginPinningApp(deps);
+  return {
+    db: deps.db,
+    gateway,
+    fetchOn:
+      (origin: string): Fetcher =>
+      async (path, init) =>
+        gateway.fetch(new Request(new URL(path, origin), init)),
+  };
 }
 
 export function json(body: unknown): RequestInit {

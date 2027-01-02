@@ -150,9 +150,9 @@ it('adds onboarding milestones on upgrade without rebuilding referenced tables',
   const journal = JSON.parse(readFileSync(new URL('meta/_journal.json', migrations), 'utf8')) as {
     entries: { tag: string }[];
   };
-  const latest = journal.entries.at(-1);
-  expect(latest?.tag).toBe('0005_onboarding_milestones');
-  const sql = readFileSync(new URL(`${latest?.tag}.sql`, migrations), 'utf8');
+  const migration = journal.entries.find(({ tag }) => tag === '0005_onboarding_milestones');
+  expect(migration?.tag).toBe('0005_onboarding_milestones');
+  const sql = readFileSync(new URL(`${migration?.tag}.sql`, migrations), 'utf8');
   expect(sql.match(/CREATE TABLE `[a-z_]+`/gi)).toEqual(['CREATE TABLE `onboarding_milestones`']);
   expect(sql).not.toMatch(/DROP TABLE|ALTER TABLE/i);
 
@@ -187,6 +187,50 @@ it('adds onboarding milestones on upgrade without rebuilding referenced tables',
       expect(reopened.select().from(schema.onboardingMilestones).all()).toEqual([row]);
       reopened.delete(schema.users).where(eq(schema.users.id, LEGACY_USER_ID)).run();
       expect(reopened.select().from(schema.onboardingMilestones).all()).toEqual([]);
+    } finally {
+      reopened.$client.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('adds the pinned instance origin on upgrade without rebuilding referenced tables', () => {
+  const migrations = new URL('../drizzle/', import.meta.url);
+  const journal = JSON.parse(readFileSync(new URL('meta/_journal.json', migrations), 'utf8')) as {
+    entries: { tag: string }[];
+  };
+  const tag = journal.entries.at(-1)?.tag;
+  expect(tag).toBe('0006_instance_origin');
+  const sql = readFileSync(new URL(`${tag}.sql`, migrations), 'utf8');
+  expect(sql.match(/CREATE TABLE `[a-z_]+`/gi)).toEqual(['CREATE TABLE `instance_settings`']);
+  expect(sql).not.toMatch(/DROP TABLE|ALTER TABLE/i);
+
+  const dir = mkdtempSync(join(tmpdir(), 'scopemcp-origin-'));
+  try {
+    const path = join(dir, 'legacy.db');
+    const before = createLegacyDatabase(path);
+    const initial = openDatabase(path);
+    const row = { id: 1, publicOrigin: 'https://a.example', pinnedAt: now };
+    try {
+      expect(initial.$client.pragma('foreign_keys', { simple: true })).toBe(1);
+      expect(initial.$client.pragma('foreign_key_check')).toEqual([]);
+      expect(readOwnedRows(initial.$client)).toEqual(before);
+      initial.insert(schema.instanceSettings).values(row).run();
+      expect(() =>
+        initial
+          .insert(schema.instanceSettings)
+          .values({ ...row, id: 2 })
+          .run(),
+      ).toThrow();
+      expect(() => initial.insert(schema.instanceSettings).values(row).run()).toThrow();
+    } finally {
+      initial.$client.close();
+    }
+    const reopened = openDatabase(path);
+    try {
+      expect(reopened.select().from(schema.instanceSettings).all()).toEqual([row]);
+      expect(readOwnedRows(reopened.$client)).toEqual(before);
     } finally {
       reopened.$client.close();
     }

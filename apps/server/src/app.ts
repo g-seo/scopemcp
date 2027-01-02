@@ -32,6 +32,8 @@ export interface AppDependencies {
   uiResources?: readonly UiResource[];
   notionMcpUrl?: string;
   setupCode?: string;
+  /** Used by createOriginPinningApp until first setup completes. */
+  pinOriginOnSetup?: boolean;
   /**
    * Maximum signed-session transport records kept per user, shared across all of that
    * user's OAuth clients. The oldest record is evicted first.
@@ -48,10 +50,16 @@ export const TRANSPORT_SESSION_LIMIT_PER_USER = 1_000;
 export type GatewayContext = Required<
   Omit<
     AppDependencies,
-    'registerUi' | 'notionMcpUrl' | 'debugProtocol' | 'protocolLogger' | 'setupCode'
+    | 'registerUi'
+    | 'notionMcpUrl'
+    | 'debugProtocol'
+    | 'protocolLogger'
+    | 'setupCode'
+    | 'pinOriginOnSetup'
   >
 > & {
   mcpResource: string;
+  pinOriginOnSetup: boolean;
   notionMcpUrl?: string;
   setupCode?: string;
   /** Present only when protocol diagnostics are enabled. */
@@ -71,6 +79,7 @@ export function createApp({
   uiResources = [],
   notionMcpUrl,
   setupCode,
+  pinOriginOnSetup = false,
   transportSessionLimitPerUser = TRANSPORT_SESSION_LIMIT_PER_USER,
   debugProtocol = false,
   protocolLogger,
@@ -98,6 +107,7 @@ export function createApp({
     uiResources: builtInResources,
     notionMcpUrl,
     setupCode,
+    pinOriginOnSetup,
     transportSessionLimitPerUser,
     protocolLog: resolveProtocolLogger(debugProtocol, protocolLogger),
   };
@@ -111,6 +121,30 @@ export function createApp({
       return c.json({ status: 'unavailable' }, 503);
     }
   });
+
+  if (pinOriginOnSetup) {
+    for (const path of [
+      '/mcp',
+      '/mcp/*',
+      '/authorize',
+      '/authorize/*',
+      '/token',
+      '/register',
+      '/.well-known/*',
+    ]) {
+      app.use(path, async (c) => {
+        c.header('Cache-Control', 'no-store');
+        return c.json(
+          {
+            error: 'setup_required',
+            message:
+              'Finish first setup in the ScopeMCP web UI at /ui/setup before connecting an MCP client.',
+          },
+          503,
+        );
+      });
+    }
+  }
 
   const protocolCors = cors({
     origin: '*',

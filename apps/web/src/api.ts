@@ -31,7 +31,7 @@ export function signInNextPath(): string {
   return '/ui/';
 }
 
-export type SetupStatus = { required: boolean; link: boolean };
+export type SetupStatus = { required: boolean; link: boolean; setupCodeConfigured?: boolean };
 export type NotionAuthorization = { authorizationUrl: string };
 
 export async function loadSession() {

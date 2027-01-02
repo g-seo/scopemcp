@@ -18,7 +18,7 @@ import { pageHead } from './page-style.js';
 import { constantTimeEqual, randomToken, sha256Hex } from './security.js';
 import { mcpEndpointFor } from './upstream.js';
 
-const { setupCodeFailures, signInStates, users, webUiSessions } = schema;
+const { instanceSettings, setupCodeFailures, signInStates, users, webUiSessions } = schema;
 export const SETUP_CODE_WINDOW_MS = 15 * 60 * 1000;
 export const SETUP_CODE_MAX_FAILURES = 10;
 const SIGN_IN_STATE_TTL_MS = 10 * 60 * 1000;
@@ -186,6 +186,7 @@ export function registerNotionSignIn(app: Hono, ctx: GatewayContext) {
     const required = !hasLinkedOwner(db);
     return c.json({
       required,
+      setupCodeConfigured: Boolean(ctx.setupCode),
       link: required && Boolean(db.select({ id: users.id }).from(users).get()),
     });
   });
@@ -197,7 +198,16 @@ export function registerNotionSignIn(app: Hono, ctx: GatewayContext) {
       return c.json({ error: 'setup_completed' }, 409);
     }
     const { setupCode } = ctx;
-    if (!setupCode) return c.json({ error: 'setup_code_not_configured' }, 503);
+    if (!setupCode) {
+      return c.json(
+        {
+          error: 'setup_code_not_configured',
+          message:
+            'Setup is unavailable until the operator sets the SETUP_CODE secret (16 to 512 printable ASCII characters without whitespace).',
+        },
+        503,
+      );
+    }
     const { body, response } = await readJson(c);
     if (response) return response;
 
@@ -289,6 +299,10 @@ export function registerNotionSignIn(app: Hono, ctx: GatewayContext) {
     let hash: string;
     try {
       state = vault.decrypt('', VAULT_CONTEXT, row.keyId, row.encryptedBlob) as SignInState;
+      // Bind first setup to the origin used for Notion's redirect URI.
+      if (state.mode === 'setup' && state.pending.redirectUri !== ctx.publicBaseUrl + CALLBACK) {
+        return callbackError(c, 400);
+      }
       credentials = await connector.exchangeAuthorization(state.pending, {
         code: codes[0],
         iss: issuers[0],
@@ -307,6 +321,10 @@ export function registerNotionSignIn(app: Hono, ctx: GatewayContext) {
         const linked = tx.select().from(users).where(isNotNull(users.notionUserIdHash)).get();
         if (linked && linked.notionUserIdHash !== hash) return { status: 403 } as const;
         if (!linked && state.mode !== 'setup') return { status: 409 } as const;
+        const pin = ctx.pinOriginOnSetup ? tx.select().from(instanceSettings).get() : undefined;
+        if (ctx.pinOriginOnSetup && (pin ? pin.publicOrigin !== ctx.publicBaseUrl : linked)) {
+          return { status: 409 } as const;
+        }
         let userId = linked?.id;
         if (!userId) {
           const legacy = tx
@@ -330,6 +348,11 @@ export function registerNotionSignIn(app: Hono, ctx: GatewayContext) {
             tx.insert(users).values({ id: userId, notionUserIdHash: hash, createdAt: now }).run();
           }
           tx.delete(setupCodeFailures).run();
+        }
+        if (ctx.pinOriginOnSetup && !pin) {
+          tx.insert(instanceSettings)
+            .values({ id: 1, publicOrigin: ctx.publicBaseUrl, pinnedAt: now })
+            .run();
         }
         vault.saveCredentials(userId, 'notion', credentials, now);
         return { token: insertHumanSession(tx, userId, now) };
