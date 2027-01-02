@@ -1,5 +1,6 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useId, useState } from 'react';
 import { type AdapterStatus, isAdapterAvailable, serviceName } from '../api.js';
+import { ResourceLabel, typeLabel } from './ResourceLabel.js';
 
 export type ScopeNode = {
   resourceId: string;
@@ -63,14 +64,13 @@ const COPY: Record<string, Copy> = {
     hint: 'Enter the URL or ID of a file, folder, or shared drive. If you enter a My Drive URL or root, ScopeMCP saves the actual folder ID returned by Google Drive.',
   },
 };
-const TYPE_LABELS: Record<string, string> = {
-  page: 'Page',
-  database: 'Database',
-  folder: 'Folder',
-  file: 'File',
-};
 const DORMANT =
   'This service cannot be used right now, so its scopes are paused. They stay as they are when you save, and you can remove them. They work again when the service is reconnected.';
+
+/** The service's wording for a scope that also covers everything below the item. */
+export function descendantsLabel(adapterId: string) {
+  return (COPY[adapterId] ?? NOTION_COPY).descendants;
+}
 
 const keyOf = (adapterId: string, resourceId: string) => JSON.stringify([adapterId, resourceId]);
 
@@ -137,6 +137,7 @@ export function ScopePicker({
   disabled?: boolean;
   initialRules?: readonly ScopeRuleInput[];
 }) {
+  const hintId = useId();
   const available = adapters.filter(isAdapterAvailable);
   const [busy, setBusy] = useState(false);
   const [chosen, setChosen] = useState('');
@@ -233,9 +234,10 @@ export function ScopePicker({
     const key = keyOf(adapterId, node.resourceId);
     const selection = selected.get(key);
     const widenable = canIncludeDescendants(adapterId, node.resourceType);
+    const label = node.title || node.resourceId;
     return (
       <li key={key}>
-        <label>
+        <label className="check row-main">
           <input
             type="checkbox"
             checked={Boolean(selection)}
@@ -247,13 +249,14 @@ export function ScopePicker({
               )
             }
           />
-          {node.title || node.resourceId}
+          {label}
         </label>{' '}
-        · {TYPE_LABELS[node.resourceType] ?? node.resourceType}{' '}
+        <span className="badge">{typeLabel(node.resourceType)}</span>{' '}
         {widenable && (
-          <label>
+          <label className="check row-option">
             <input
               type="checkbox"
+              aria-label={`${copy.descendants}: ${label}`}
               disabled={!selection}
               checked={selection?.includeDescendants ?? false}
               onChange={(event) =>
@@ -264,7 +267,12 @@ export function ScopePicker({
           </label>
         )}{' '}
         {canBrowse && node.hasChildren && (
-          <button type="button" onClick={() => loadTree(node.resourceId, drillDown)}>
+          <button
+            className="small"
+            type="button"
+            aria-label={`${copy.drillDown}: ${label}`}
+            onClick={() => loadTree(node.resourceId, drillDown)}
+          >
             {copy.drillDown}
           </button>
         )}
@@ -277,35 +285,46 @@ export function ScopePicker({
     const dormant = !isAvailable(owner);
     const widenable = !dormant && canIncludeDescendants(owner, node.resourceType);
     const label = node.title || node.resourceId;
-    const ownerCopy = COPY[owner] ?? NOTION_COPY;
+    const descendants = descendantsLabel(owner);
     return (
       <li key={key} data-rule={key}>
-        {serviceName(owner, adapters)} · {label}
-        {label !== node.resourceId && (
-          <>
-            {' '}
-            · <code>{node.resourceId}</code>
-          </>
-        )}{' '}
-        · {TYPE_LABELS[node.resourceType] ?? node.resourceType}
-        {dormant && includeDescendants && ` · ${ownerCopy.descendants}`}
-        {dormant && <> · Unavailable</>}{' '}
+        <ResourceLabel
+          service={serviceName(owner, adapters)}
+          title={node.title}
+          resourceId={node.resourceId}
+        >
+          {' · '}
+          {typeLabel(node.resourceType)}
+          {dormant && includeDescendants && ` · ${descendants}`}
+          {dormant && (
+            <>
+              {' '}
+              <span className="badge warning">Unavailable</span>
+            </>
+          )}
+        </ResourceLabel>{' '}
         {widenable && (
-          <label>
+          <label className="check row-option">
             <input
               type="checkbox"
+              aria-label={`${descendants}: ${label}`}
               checked={includeDescendants}
               onChange={(event) =>
                 update(key, { ...selection, includeDescendants: event.target.checked })
               }
             />
-            {ownerCopy.descendants}
+            {descendants}
           </label>
         )}{' '}
-        <button type="button" onClick={() => update(key, undefined)}>
+        <button
+          className="small danger"
+          type="button"
+          aria-label={`Remove ${label}`}
+          onClick={() => update(key, undefined)}
+        >
           Remove
         </button>
-        {dormant && <p>{DORMANT}</p>}
+        {dormant && <p className="muted">{DORMANT}</p>}
       </li>
     );
   }
@@ -317,9 +336,9 @@ export function ScopePicker({
           No service can take new scopes right now. Connect Notion or Google Drive in the dashboard.
         </p>
       ) : (
-        <form onSubmit={submitBrowse}>
-          <label>
-            Service{' '}
+        <div className="picker">
+          <label className="field">
+            Service
             <select
               value={adapterId}
               disabled={locked}
@@ -331,32 +350,47 @@ export function ScopePicker({
                 </option>
               ))}
             </select>
-          </label>{' '}
-          <label>
-            {copy.input} <input key={adapterId} name="url" required disabled={locked} />
-          </label>{' '}
-          <button type="submit" disabled={locked}>
-            {copy.find}
-          </button>
-          {copy.hint && <p>{copy.hint}</p>}
-        </form>
-      )}
-      {search && adapterId && (
-        <form onSubmit={submitSearch}>
-          <label>
-            Search {serviceName(adapterId, adapters)} by title{' '}
-            <input key={adapterId} name="query" required maxLength={100} disabled={locked} />
-          </label>{' '}
-          <button type="submit" disabled={locked}>
-            Search
-          </button>
-        </form>
+          </label>
+          <form className="inline-form" onSubmit={submitBrowse}>
+            <label className="field">
+              {copy.input}
+              <input
+                key={adapterId}
+                name="url"
+                required
+                disabled={locked}
+                aria-describedby={copy.hint && hintId}
+              />
+            </label>
+            <button type="submit" disabled={locked}>
+              {copy.find}
+            </button>
+          </form>
+          {search && (
+            <form className="inline-form" onSubmit={submitSearch}>
+              <label className="field">
+                Search {serviceName(adapterId, adapters)} by title
+                <input key={adapterId} name="query" required maxLength={100} disabled={locked} />
+              </label>
+              <button type="submit" disabled={locked}>
+                Search
+              </button>
+            </form>
+          )}
+          {copy.hint && (
+            <p className="muted" id={hintId}>
+              {copy.hint}
+            </p>
+          )}
+        </div>
       )}
       {matches?.adapterId === adapterId &&
         (matches.nodes.length > 0 ? (
           <fieldset disabled={locked}>
             <legend>Search results</legend>
-            <ul>{matches.nodes.map((node) => renderTreeNode(node, true, false))}</ul>
+            <ul className="rows">
+              {matches.nodes.map((node) => renderTreeNode(node, true, false))}
+            </ul>
           </fieldset>
         ) : (
           <p role="status">No matching items.</p>
@@ -365,13 +399,19 @@ export function ScopePicker({
         <fieldset disabled={locked}>
           <legend>{copy.legend}</legend>
           {trees.length > 1 && (
-            <button type="button" onClick={() => setTrees((current) => current.slice(0, -1))}>
+            <button
+              className="small back"
+              type="button"
+              onClick={() => setTrees((current) => current.slice(0, -1))}
+            >
               {copy.back}
             </button>
           )}
-          <ul>{renderTreeNode(tree.root, false)}</ul>
+          <ul className="rows">{renderTreeNode(tree.root, false)}</ul>
           {tree.children.length > 0 && (
-            <ul>{tree.children.map((child) => renderTreeNode(child, true))}</ul>
+            <ul className="rows nested">
+              {tree.children.map((child) => renderTreeNode(child, true))}
+            </ul>
           )}
         </fieldset>
       )}
@@ -380,7 +420,9 @@ export function ScopePicker({
           <legend>
             Selected scopes ({selected.size}/{MAX_RULES})
           </legend>
-          <ul>{Array.from(selected, ([key, selection]) => renderSelection(key, selection))}</ul>
+          <ul className="rows">
+            {Array.from(selected, ([key, selection]) => renderSelection(key, selection))}
+          </ul>
           {selected.size === 0 && (
             <p>
               Select at least one scope to save. To remove all scopes, use Revoke this rule or

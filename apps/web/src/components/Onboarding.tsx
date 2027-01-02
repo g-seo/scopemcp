@@ -30,7 +30,7 @@ function ClientInstructions({
   return (
     <>
       {/* biome-ignore lint/a11y/useSemanticElements: This group switches instructions outside a form. */}
-      <div className="client-tabs" role="group" aria-label="Client">
+      <div className="segmented client-tabs" role="group" aria-label="Client">
         {clients.map((name) => (
           <button
             key={name}
@@ -71,7 +71,10 @@ function ClientInstructions({
           <CopyButton value={url} label={local ? 'Copy Profile URL' : 'Copy MCP URL'} />
         </div>
       )}
-      <p className="muted" aria-live="polite">
+      <p
+        className={status.steps.connectClient ? 'progress done' : 'progress waiting'}
+        aria-live="polite"
+      >
         {status.steps.connectClient
           ? 'A client is connected.'
           : 'Waiting for your client. This step completes when ScopeMCP receives its first tools list request.'}
@@ -160,7 +163,7 @@ export function Onboarding({
     <>
       <ol className="stepper">
         {steps.map(([key, label], index) => (
-          <li className="step" key={key}>
+          <li className={status.steps[key] ? 'step done' : 'step'} key={key}>
             <button
               type="button"
               aria-pressed={selected === index}
@@ -184,7 +187,7 @@ export function Onboarding({
           <>
             <p>Signing in with Notion also connects Notion.</p>
             {status.steps.signIn ? (
-              <p>Notion is connected.</p>
+              <p className="progress done">Notion is connected.</p>
             ) : (
               <button className="primary" type="button" onClick={connectNotion} disabled={busy}>
                 Connect Notion
@@ -196,11 +199,15 @@ export function Onboarding({
         {selected === 1 && <ClientInstructions status={status} checklist={checklist} />}
         {selected === 2 && (
           <>
+            <p>Send this prompt in a new conversation with your client.</p>
             <pre>
               <code>{SUGGESTED_PROMPT}</code>
             </pre>
             <CopyButton value={SUGGESTED_PROMPT} label="Copy prompt" />
-            <p className="muted" aria-live="polite">
+            <p
+              className={status.steps.tryIt ? 'progress done' : 'progress waiting'}
+              aria-live="polite"
+            >
               {status.steps.tryIt
                 ? 'ScopeMCP received the first tool call. You are all set.'
                 : 'This step completes when ScopeMCP receives the first tool call from your client.'}
@@ -223,7 +230,7 @@ export function Onboarding({
       )}
       {unavailable && <p role="alert">Cannot check onboarding progress. Retrying.</p>}
       {!status && !expired && !unavailable && (
-        <p className="muted">Checking onboarding progress.</p>
+        <p className="loading">Checking onboarding progress.</p>
       )}
       {collapsible && content ? (
         <details open={!complete || selectedStep !== undefined}>

@@ -13,7 +13,7 @@ export function AllowedItems({
         Allowed {allowed.count} {allowed.count === 1 ? 'item' : 'items'}.
       </p>
       {allowed.items.length > 0 && (
-        <ul>
+        <ul className="rows">
           {allowed.items.map(({ adapterId, label }, index) => (
             <li key={index}>
               {label} ({serviceName(adapterId, adapters)})

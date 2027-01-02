@@ -43,22 +43,40 @@ export function SetupPage() {
   }
 
   return (
-    <main className="page-card">
+    <main className="page-card narrow">
       <h1>Set up ScopeMCP</h1>
-      {error && <p role="alert">{error}</p>}
+      {error && !setup && <p role="alert">{error}</p>}
+      {!setup && !error && (
+        <p role="status" className="loading">
+          Checking
+        </p>
+      )}
       {setup && (
         <form onSubmit={submit}>
-          <p>Get the setup code from your server operator or the server startup console.</p>
           {setup.link && (
             <p>Sign in with Notion to link your existing account and keep your data.</p>
           )}
-          <p>
-            <label>
-              Setup code{' '}
-              <input name="setupCode" type="password" autoComplete="off" maxLength={512} required />
-            </label>
+          <label className="field">
+            Setup code
+            <input
+              name="setupCode"
+              type="password"
+              autoComplete="off"
+              maxLength={512}
+              required
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? 'setup-error setup-hint' : 'setup-hint'}
+            />
+          </label>
+          {error && (
+            <p role="alert" id="setup-error">
+              {error}
+            </p>
+          )}
+          <p className="muted" id="setup-hint">
+            Get the setup code from your server operator or the server startup console.
           </p>
-          <button className="primary" type="submit" disabled={busy}>
+          <button className="primary wide" type="submit" disabled={busy}>
             Continue with Notion
           </button>
         </form>

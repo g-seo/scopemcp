@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { AppHeader } from './components/AppHeader.js';
 import { ApprovalsPage } from './pages/ApprovalsPage.js';
 import { AuditPage } from './pages/AuditPage.js';
@@ -9,33 +10,45 @@ import { SessionsPage } from './pages/SessionsPage.js';
 import { SetupPage } from './pages/SetupPage.js';
 
 export function App() {
+  const path = window.location.pathname;
+  const { title, page } = pageFor(path);
+
+  useEffect(() => {
+    document.title = `${title} · ScopeMCP`;
+  }, [title]);
+
   return (
     <>
-      <AppHeader />
-      {pageFor(window.location.pathname)}
+      <a className="skip-link" href="#content">
+        Skip to main content
+      </a>
+      <AppHeader path={path} />
+      <div id="content" tabIndex={-1}>
+        {page}
+      </div>
     </>
   );
 }
 
 function pageFor(path: string) {
   const detail = /^\/ui\/approvals\/([^/]+)$/.exec(path);
-  if (detail) return <ApprovalsPage id={detail[1]} />;
+  if (detail) return { title: 'Scope expansion request', page: <ApprovalsPage id={detail[1]} /> };
   switch (path) {
     case '/ui/approvals':
-      return <ApprovalsPage />;
+      return { title: 'Approval requests', page: <ApprovalsPage /> };
     case '/ui/sessions':
-      return <SessionsPage />;
+      return { title: 'Conversation scopes', page: <SessionsPage /> };
     case '/ui/onboarding':
-      return <OnboardingPage />;
+      return { title: 'Onboarding', page: <OnboardingPage /> };
     case '/ui/audit':
-      return <AuditPage />;
+      return { title: 'Audit log', page: <AuditPage /> };
     case '/ui/bind':
-      return <BindPage />;
+      return { title: 'Scope for this conversation', page: <BindPage /> };
     case '/ui/setup':
-      return <SetupPage />;
+      return { title: 'Set up', page: <SetupPage /> };
     case '/ui/login':
-      return <LoginPage />;
+      return { title: 'Sign in', page: <LoginPage /> };
     default:
-      return <DashboardPage />;
+      return { title: 'Dashboard', page: <DashboardPage /> };
   }
 }

@@ -38,13 +38,22 @@ export function LoginPage() {
   }
 
   return (
-    <main className="page-card">
+    <main className="page-card narrow">
       <h1>Sign in to ScopeMCP</h1>
+      <p>Choose which Notion and Google Drive items each conversation can read.</p>
       {error && <p role="alert">{error}</p>}
+      {!ready && !error && (
+        <p role="status" className="loading">
+          Checking
+        </p>
+      )}
       {ready && (
-        <button className="primary" type="button" disabled={busy} onClick={signIn}>
-          Sign in with Notion
-        </button>
+        <>
+          <button className="primary wide" type="button" disabled={busy} onClick={signIn}>
+            Sign in with Notion
+          </button>
+          <p className="muted">Signing in with Notion also connects Notion.</p>
+        </>
       )}
     </main>
   );
