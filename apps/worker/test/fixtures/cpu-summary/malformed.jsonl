@@ -1,0 +1,5 @@
+{"outcome":"ok","executionModel":"durableObject","eventTimestamp":1798884000000,"logs":[{"message":"CANARY doc snippet CANARY-workspace-id"}],"exceptions":[{"message":"CANARY exception"}],"scriptName":"CANARY-script","entrypoint":"ScopeMcpDurableObject","event":{"request":{"url":"https://example.test/api/setup","method":"POST","headers":{"Authorization":"Bearer smcp_at_CANARY-token","cookie":"__Host-scopemcp_session=CANARY-session"},"cf":{"colo":"CANARY-colo"}},"response":{"status":200}},"cpuTime":3}
+CANARY raw log line
+42
+{"outcome":"ok","CANARY
+{"outcome":"ok","executionModel":"durableObject","eventTimestamp":1798884000000,"logs":[{"message":"CANARY doc snippet CANARY-workspace-id"}],"exceptions":[{"message":"CANARY exception"}],"scriptName":"CANARY-script","entrypoint":"ScopeMcpDurableObject","event":{"request":{"url":"https://example.test/api/setup","method":"POST","headers":{"Authorization":"Bearer smcp_at_CANARY-token","cookie":"__Host-scopemcp_session=CANARY-session"},"cf":{"colo":"CANARY-colo"}},"response":{"status":200}},"cpuTime":5}

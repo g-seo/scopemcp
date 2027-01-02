@@ -11,6 +11,8 @@ export default defineConfig({
       'packages/*/test/**/*.test.ts',
       'apps/server/test/**/*.test.ts',
       'apps/web/test/**/*.test.ts',
+      // The other Worker tests run through the Worker package scripts.
+      'apps/worker/test/cpu-summary.test.ts',
     ],
   },
 });

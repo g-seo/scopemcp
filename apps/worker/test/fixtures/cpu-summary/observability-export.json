@@ -1,0 +1,118 @@
+[
+  {
+    "logs": [
+      {
+        "message": "CANARY doc snippet CANARY-workspace-id"
+      }
+    ],
+    "exceptions": [
+      {
+        "message": "CANARY exception"
+      }
+    ],
+    "$workers": {
+      "outcome": "ok",
+      "executionModel": "durableObject",
+      "event": {
+        "request": {
+          "url": "https://example.test/api/auth/notion/callback?code=CANARY-code&state=CANARY-state",
+          "method": "GET",
+          "headers": {
+            "Authorization": "Bearer smcp_at_CANARY-token",
+            "cookie": "__Host-scopemcp_session=CANARY-session"
+          },
+          "cf": {
+            "colo": "CANARY-colo"
+          }
+        },
+        "response": {
+          "status": 200
+        }
+      },
+      "scriptName": "CANARY-script",
+      "entrypoint": "ScopeMcpDurableObject",
+      "cpuTimeMs": 3.25
+    },
+    "$metadata": {
+      "workspaceId": "CANARY-workspace-id"
+    },
+    "timestamp": "2027-01-02T10:00:00Z"
+  },
+  {
+    "logs": [
+      {
+        "message": "CANARY doc snippet CANARY-workspace-id"
+      }
+    ],
+    "exceptions": [
+      {
+        "message": "CANARY exception"
+      }
+    ],
+    "$workers": {
+      "outcome": "ok",
+      "executionModel": "durableObject",
+      "event": {
+        "request": {
+          "url": "https://example.test/api/auth/notion/callback?code=CANARY-code&state=CANARY-state",
+          "method": "GET",
+          "headers": {
+            "Authorization": "Bearer smcp_at_CANARY-token",
+            "cookie": "__Host-scopemcp_session=CANARY-session"
+          },
+          "cf": {
+            "colo": "CANARY-colo"
+          }
+        },
+        "response": {
+          "status": 302
+        }
+      },
+      "scriptName": "CANARY-script",
+      "entrypoint": "ScopeMcpDurableObject",
+      "cpuTimeMs": 4.5
+    },
+    "$metadata": {
+      "workspaceId": "CANARY-workspace-id"
+    },
+    "timestamp": "2027-01-02T10:00:00Z"
+  },
+  {
+    "logs": [
+      {
+        "message": "CANARY doc snippet CANARY-workspace-id"
+      }
+    ],
+    "exceptions": [
+      {
+        "message": "CANARY exception"
+      }
+    ],
+    "$workers": {
+      "outcome": "ok",
+      "executionModel": "stateless",
+      "event": {
+        "request": {
+          "url": "https://example.test/api/auth/notion/callback?code=CANARY-code&state=CANARY-state",
+          "method": "GET",
+          "headers": {
+            "Authorization": "Bearer smcp_at_CANARY-token",
+            "cookie": "__Host-scopemcp_session=CANARY-session"
+          },
+          "cf": {
+            "colo": "CANARY-colo"
+          }
+        },
+        "response": {
+          "status": 200
+        }
+      },
+      "scriptName": "CANARY-script",
+      "cpuTimeMs": 2.125
+    },
+    "$metadata": {
+      "workspaceId": "CANARY-workspace-id"
+    },
+    "timestamp": "2027-01-02T10:00:00Z"
+  }
+]

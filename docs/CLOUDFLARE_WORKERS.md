@@ -131,31 +131,92 @@ errors for any routes that exceed the budget. [Cloudflare Workers pricing](https
 
    Supply a fresh base64- or hex-encoded 32-byte key and a separate setup code at the prompts. If Wrangler offers to
    create the Worker before setting its first secret, confirm for this test deployment.
-2. Enable Workers Logs by setting
-   `observability.enabled` to `true` with `observability.head_sampling_rate` set to `1`.
-   Deploy and verify that `/healthz` returns HTTP 200.
+2. Enable Workers Logs by setting `observability.enabled` to `true` with
+   `observability.head_sampling_rate` set to `1`. Deploy and start a short tail to check
+   whether it includes Durable Object `cpuTime`.
 
    ```sh
    pnpm exec wrangler deploy
-   pnpm exec wrangler tail --format json
+   mkdir -p verification
+   pnpm exec wrangler tail --format json > verification/cpu-tail.json
    ```
 
-3. Set up a test owner, connect a test Notion workspace, authorize a test MCP client, and bind
-   a conversation to a known page. Send requests serially with test data. For each row below,
-   collect 20 invocations and record the response status and CPU time in milliseconds. For
-   initial setup, use a fresh test deployment and object per sample so each request exercises
-   initial setup. For token issue, obtain a fresh authorization code per request. For refresh,
-   use the new refresh token returned by the preceding request.
-4. Read `cpuTime` from `wrangler tail --format json` where available. Otherwise, open
-   **Workers & Pages → scopemcp → Observability**, filter the invocation events by method,
-   route and measurement window, and use their CPU duration. Record the Durable Object
-   invocation handling the route and distinguish it from the forwarding Worker's invocation
-   when both appear. Filter `/mcp` calls by the method or tool being sampled, or use a separate
-   measurement window for each. Keep tokens, cookies, and workspace content out of results.
+   While the tail is running, send one `GET /healthz` and verify HTTP 200. Stop the tail and
+   summarize the capture.
+
+   ```sh
+   node apps/worker/scripts/cpu-summary.mjs verification/cpu-tail.json
+   ```
+
+   Check that `Durable Object invocations` shows `CPU reported` of at least 1. If it shows 0,
+   go to **Workers & Pages → scopemcp → Observability**, export the invocation events for the
+   measurement window as JSON, and run the same script on the export. The invocation totals
+   include requests to `/healthz`, which has no row in the table. Start a new tail or export
+   window when collecting samples. Keep the raw captures under the gitignored `verification/`
+   directory because they can contain headers, cookies, and authorization codes.
    [Cloudflare real-time logs](https://developers.cloudflare.com/workers/observability/logs/real-time-logs/)
-5. Sort the CPU samples, use the median for p50 and the nearest-rank value for p99. With 20
-   samples, p99 is the maximum. Record failed or missing samples in Notes and report the
-   number of samples with CPU data.
+3. Set up a test owner, connect a test Notion workspace, authorize a test MCP client, and bind a
+   conversation to a known page. Collect 20 serial invocations each for `POST /token` issue,
+   `POST /token` refresh, `tools/list`, `notion_search`, and `notion_fetch`. Obtain a fresh
+   authorization code per token issue request. For refresh, use the new refresh token returned
+   by the preceding request.
+
+   For `POST /api/setup` and `GET /api/auth/notion/callback`, use 1–3 fresh-instance samples
+   per route. Each disposable Worker instance supplies one sample of each route. Use a unique
+   Worker name per instance and set its secrets with that name. For example, run the following
+   for the first instance, complete initial setup while the tail is running, and then stop
+   the tail and save the capture before deleting the test Worker.
+
+   ```sh
+   pnpm exec wrangler deploy --name scopemcp-cpu-setup-1
+   pnpm exec wrangler secret put VAULT_MASTER_KEY --name scopemcp-cpu-setup-1
+   pnpm exec wrangler secret put SETUP_CODE --name scopemcp-cpu-setup-1
+   pnpm exec wrangler tail --name scopemcp-cpu-setup-1 --format json > verification/cpu-setup-1.json
+   ```
+
+   ```sh
+   pnpm exec wrangler delete --name scopemcp-cpu-setup-1
+   ```
+
+4. Try the summary script from the repository root with the synthetic fixture.
+
+   ```sh
+   node apps/worker/scripts/cpu-summary.mjs apps/worker/test/fixtures/cpu-summary/wrangler-tail.jsonl
+   ```
+
+   The script identifies setup and callback samples by path. For token and MCP samples,
+   capture separate measurement windows for each operation. Select the window with inclusive
+   `--since` and `--until` bounds and pass its `--label` value. Use `token-issue`,
+   `token-refresh`, `tools/list`, `notion_search`, or `notion_fetch`. The label applies to
+   every matching path in the selected window. Run this command for a window containing only
+   `notion_search` requests on `/mcp`.
+
+   ```sh
+   node apps/worker/scripts/cpu-summary.mjs --label notion_search --since 2027-01-02T10:00:00Z --until 2027-01-02T10:05:00Z verification/cpu-tail.json
+   ```
+
+   You can also pass several files to aggregate their samples, such as the separate setup
+   captures. Use one log source per invocation to avoid counting it twice. For logs already
+   annotated with a supported `scopemcpLabel`, the script can group token and MCP samples by
+   that label without a window filter. Output contains fixed route, method and target labels,
+   counts, and CPU times. Copy the Markdown rows into the table below.
+5. Record the Durable Object results and keep forwarding Worker rows separate when both appear.
+   The Samples column counts invocations with CPU data. In Notes, record missing CPU and failed
+   invocations. Retry a missing one-shot sample on another fresh instance, up to three
+   instances total. Add the number of fresh instances used in Notes, for example
+   `2 fresh instances`.
+
+   The script reports the median for p50 and the nearest-rank value at ⌈0.99 × n⌉ for p99
+   after sorting the `n` samples with CPU data. For up to 100 samples, including the
+   20-sample runs, p99 is the maximum.
+   For one-shot routes, report the percentiles using the available samples.
+
+   - **1 sample** gives that value for both p50 and p99.
+   - **2 samples** give the mean for p50 and the larger value for p99.
+   - **3 samples** give the middle value for p50 and the maximum for p99.
+
+   Any individual sample above 10 ms or any CPU limit error counts as a breach regardless
+   of p50. If no samples have CPU data, report `n/a` for both percentiles.
 
 | Route | Method | Samples | CPU p50 (ms) | CPU p99 (ms) | Notes |
 | --- | --- | --- | --- | --- | --- |
