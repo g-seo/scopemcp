@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,9 +27,9 @@ import {
   TOOLS_LIST,
   type Tokens,
 } from '../../server/test/helpers.js';
-import { persistedDoFiles, startWrangler } from './support/wrangler.js';
+import { persistedDoBytes, persistedDoFiles, startWrangler } from './support/wrangler.js';
 
-const vaultKey = Buffer.alloc(32, 7).toString('base64');
+const vaultKey = randomBytes(32).toString('base64');
 const alpha = 'v1.workers-alpha';
 const beta = 'v1.workers-beta';
 const rootA = fixtureId(1);
@@ -59,17 +60,43 @@ const docs = [
   { id: extra, title: 'Expansion Canary', body: 'Private expansion body' },
 ];
 
+const protocolRoutes = [
+  ['/.well-known/oauth-authorization-server', 'GET'],
+  ['/.well-known/oauth-protected-resource/mcp', 'GET'],
+  ['/register', 'POST'],
+  ['/token', 'POST'],
+  ['/authorize', 'GET'],
+  ['/mcp', 'POST'],
+] as const;
+
+function expectVaultKeyAbsent(persistTo: string, key: string) {
+  const raw = Buffer.from(key, 'base64');
+  const variants = [
+    raw,
+    key,
+    key.replace(/=+$/, ''),
+    raw.toString('base64url'),
+    raw.toString('hex'),
+    raw.toString('hex').toUpperCase(),
+  ];
+  const files = persistedDoBytes(persistTo);
+  expect(files.length).toBeGreaterThan(0);
+  for (const file of files) {
+    for (const variant of variants) expect(file.includes(variant)).toBe(false);
+  }
+}
+
 it('serves Stage 1 over HTTP and preserves policy and signed bindings across a workerd restart', async () => {
   const persistTo = mkdtempSync(join(tmpdir(), 'scopemcp-worker-e2e-'));
   const mock = await startMockNotionUpstream({ http: true });
   const workspace = createNotionWorkspace(docs.map((doc) => ({ ...doc, type: 'page' })));
   mock.toolResult = (name, args) =>
     workspace.toolResult(name, (args ?? {}) as Record<string, unknown>);
-  const start = () =>
+  const start = (publicBaseUrl?: string) =>
     startWrangler({
       persistTo,
       vars: {
-        PUBLIC_BASE_URL: BASE,
+        ...(publicBaseUrl && { PUBLIC_BASE_URL: publicBaseUrl }),
         NOTION_MCP_URL: mock.mcpUrl,
         VAULT_MASTER_KEY: vaultKey,
         SETUP_CODE: TEST_SETUP_CODE,
@@ -77,7 +104,7 @@ it('serves Stage 1 over HTTP and preserves policy and signed bindings across a w
     });
   let worker: Awaited<ReturnType<typeof start>> | undefined;
   try {
-    worker = await start();
+    worker = await start(BASE);
     let fetch = httpFetcher(worker.url);
     const health = await fetch('/healthz');
     expect(health.status, (await health.text()) + worker.output()).toBe(200);
@@ -386,7 +413,8 @@ it('serves Stage 1 over HTTP and preserves policy and signed bindings across a w
 
     await worker.stop();
     expectStoredState();
-    worker = await start();
+    expectVaultKeyAbsent(persistTo, vaultKey);
+    worker = await start(BASE);
     fetch = httpFetcher(worker.url);
     expect(await readAudit()).toEqual(before);
     expect(await readOnboarding()).toEqual({
@@ -398,6 +426,30 @@ it('serves Stage 1 over HTTP and preserves policy and signed bindings across a w
     await expectHoppingDenial();
     await worker.stop();
     expectStoredState();
+    expectVaultKeyAbsent(persistTo, vaultKey);
+
+    worker = await start();
+    fetch = httpFetcher(worker.url);
+    for (const [path, method] of [
+      ...protocolRoutes,
+      ['/healthz', 'GET'],
+      ['/api/setup', 'POST'],
+    ] as const) {
+      const response = await fetch(path, { method });
+      expect(response.status).toBe(503);
+      const text = await response.text();
+      expect(JSON.parse(text)).toEqual({
+        error: 'server_misconfigured',
+        message: expect.stringContaining('PUBLIC_BASE_URL'),
+      });
+      expect(text).not.toContain('127.0.0.1:');
+    }
+    const blocked = await fetch('/ui/');
+    expect(blocked.status).toBe(503);
+    expect(blocked.headers.get('Content-Type')).toContain('text/html');
+    expect(await blocked.text()).not.toContain(worker.url);
+    await worker.stop();
+    expectVaultKeyAbsent(persistTo, vaultKey);
   } finally {
     await worker?.stop();
     await mock.close();
@@ -405,14 +457,48 @@ it('serves Stage 1 over HTTP and preserves policy and signed bindings across a w
   }
 });
 
-it('fails closed when the vault Worker secret is missing', async () => {
+const invalidVaultKey = 'invalid-vault-key-canary-9f2c';
+
+it.each([
+  ['missing', {}],
+  ['invalid', { VAULT_MASTER_KEY: invalidVaultKey, SETUP_CODE: TEST_SETUP_CODE }],
+] as const)('fails closed when the vault Worker secret is %s', async (kind, vars) => {
   const persistTo = mkdtempSync(join(tmpdir(), 'scopemcp-worker-config-'));
   let worker: Awaited<ReturnType<typeof startWrangler>> | undefined;
   try {
-    worker = await startWrangler({ persistTo, vars: { PUBLIC_BASE_URL: BASE } });
-    const response = await fetch(`${worker.url}/healthz`);
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: 'server_misconfigured' });
+    worker = await startWrangler({ persistTo, vars });
+    const fetch = httpFetcher(worker.url);
+    const routes = [
+      ...protocolRoutes,
+      ['/healthz', 'GET'],
+      ['/api/setup', 'GET'],
+      ['/api/setup', 'POST'],
+      ['/api/adapters/notion/connect', 'POST'],
+    ] as const;
+    for (const [path, method] of routes) {
+      const response = await fetch(path, { method });
+      expect(response.status, path).toBe(503);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      const text = await response.text();
+      expect(text).not.toContain(invalidVaultKey);
+      expect(JSON.parse(text)).toEqual({
+        error: 'server_misconfigured',
+        message: expect.stringContaining('VAULT_MASTER_KEY'),
+      });
+    }
+    for (const path of ['/', '/ui/', '/ui/setup']) {
+      const response = await fetch(path);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Content-Type')).toContain('text/html');
+      const html = await response.text();
+      expect(html).toContain('VAULT_MASTER_KEY');
+      expect(html).toContain('wrangler secret put');
+      expect(html).not.toContain(invalidVaultKey);
+      if (kind === 'missing') expect(html).toContain('SETUP_CODE');
+    }
+    await worker.stop();
+    for (const file of persistedDoBytes(persistTo))
+      expect(file.includes(invalidVaultKey)).toBe(false);
   } finally {
     await worker?.stop();
     rmSync(persistTo, { recursive: true, force: true });
@@ -423,18 +509,123 @@ it('serves health but refuses owner setup without SETUP_CODE', async () => {
   const persistTo = mkdtempSync(join(tmpdir(), 'scopemcp-worker-setup-'));
   let worker: Awaited<ReturnType<typeof startWrangler>> | undefined;
   try {
-    worker = await startWrangler({
-      persistTo,
-      vars: { PUBLIC_BASE_URL: BASE, VAULT_MASTER_KEY: vaultKey },
-    });
+    worker = await startWrangler({ persistTo, vars: { VAULT_MASTER_KEY: vaultKey } });
     const fetch = httpFetcher(worker.url);
     expect((await fetch('/healthz')).status).toBe(200);
-    expect(await (await fetch('/api/setup')).json()).toEqual({ required: true, link: false });
+    expect(await (await fetch('/api/setup')).json()).toEqual({
+      required: true,
+      link: false,
+      setupCodeConfigured: false,
+    });
     const setup = await fetch('/api/setup', json({ setupCode: TEST_SETUP_CODE }));
     expect(setup.status).toBe(503);
-    expect(await setup.json()).toEqual({ error: 'setup_code_not_configured' });
+    expect(await setup.json()).toEqual({
+      error: 'setup_code_not_configured',
+      message: expect.stringContaining('SETUP_CODE'),
+    });
+    const ui = await fetch('/ui/setup');
+    expect(ui.status).toBe(200);
+    expect(ui.headers.get('Content-Type')).toContain('text/html');
+    const discovery = await fetch('/.well-known/oauth-authorization-server');
+    expect(discovery.status).toBe(503);
+    expect(await discovery.json()).toMatchObject({ error: 'setup_required' });
   } finally {
     await worker?.stop();
+    rmSync(persistTo, { recursive: true, force: true });
+  }
+});
+
+it('pins the first-setup origin in Durable Object SQLite and ignores other origins', async () => {
+  const persistTo = mkdtempSync(join(tmpdir(), 'scopemcp-worker-origin-'));
+  const mock = await startMockNotionUpstream({ http: true });
+  const start = (port?: number, publicBaseUrl?: string) =>
+    startWrangler({
+      persistTo,
+      port,
+      vars: {
+        VAULT_MASTER_KEY: vaultKey,
+        SETUP_CODE: TEST_SETUP_CODE,
+        NOTION_MCP_URL: mock.mcpUrl,
+        ...(publicBaseUrl && { PUBLIC_BASE_URL: publicBaseUrl }),
+      },
+    });
+  let worker: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    worker = await start();
+    const { port, url: originA } = worker;
+    const originB = `http://localhost:${port}`;
+    for (const origin of [originA, originB]) {
+      for (const [path, method] of protocolRoutes) {
+        const response = await httpFetcher(origin)(path, { method });
+        expect(response.status, path).toBe(503);
+        expect(response.headers.has('WWW-Authenticate')).toBe(false);
+        const body = await response.text();
+        expect(body).not.toContain(originA);
+        expect(body).not.toContain(originB);
+        expect(JSON.parse(body)).toMatchObject({ error: 'setup_required' });
+      }
+    }
+
+    const admin = await signInWithNotion(httpFetcher(originA), mock, {
+      setupCode: TEST_SETUP_CODE,
+      mockFetch: globalThis.fetch,
+    });
+    async function expectCanonical(requestOrigin: string, issuer: string) {
+      const fetch = httpFetcher(requestOrigin);
+      const discovery = await fetch('/.well-known/oauth-authorization-server');
+      expect(discovery.status).toBe(200);
+      expect(await discovery.json()).toMatchObject({
+        issuer,
+        authorization_endpoint: `${issuer}/authorize`,
+        token_endpoint: `${issuer}/token`,
+        registration_endpoint: `${issuer}/register`,
+      });
+      const resource = await fetch('/.well-known/oauth-protected-resource/mcp');
+      expect(resource.status).toBe(200);
+      expect(await resource.json()).toMatchObject({
+        resource: `${issuer}/mcp`,
+        authorization_servers: [issuer],
+      });
+      const unauthorized = await fetch('/mcp', json(TOOLS_LIST));
+      expect(unauthorized.status).toBe(401);
+      expect(unauthorized.headers.get('WWW-Authenticate')).toContain(
+        `${issuer}/.well-known/oauth-protected-resource/mcp`,
+      );
+      const onboarding = await fetch('/api/onboarding', human(admin, { method: 'GET' }));
+      expect(await onboarding.json()).toMatchObject({ mcpUrl: `${issuer}/mcp` });
+      const status = await fetch('/api/status', human(admin, { method: 'GET' }));
+      expect(await status.json()).toMatchObject({ publicBaseUrl: issuer });
+    }
+
+    async function stopAndCheckPin(current: NonNullable<typeof worker>) {
+      await current.stop();
+      const [file] = persistedDoFiles(persistTo);
+      if (!file) throw new Error('Missing Durable Object SQLite file');
+      const db = new SqliteDatabase(file, { readonly: true });
+      try {
+        expect(db.prepare('SELECT public_origin FROM instance_settings').all()).toEqual([
+          { public_origin: originA },
+        ]);
+      } finally {
+        db.close();
+      }
+      expectVaultKeyAbsent(persistTo, vaultKey);
+    }
+
+    await expectCanonical(originB, originA);
+    await expectCanonical(originA, originA);
+    await stopAndCheckPin(worker);
+    worker = await start(port);
+    await expectCanonical(originB, originA);
+    await stopAndCheckPin(worker);
+
+    const override = 'https://scopemcp.example.com';
+    worker = await start(port, override);
+    await expectCanonical(originB, override);
+    await stopAndCheckPin(worker);
+  } finally {
+    await worker?.stop();
+    await mock.close();
     rmSync(persistTo, { recursive: true, force: true });
   }
 });

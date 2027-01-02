@@ -51,7 +51,14 @@ export function SetupPage() {
           Checking
         </p>
       )}
-      {setup && (
+      {setup?.setupCodeConfigured === false && (
+        <p role="alert">
+          Setup is unavailable until the server operator sets the SETUP_CODE secret. On Cloudflare,
+          add it under Workers &amp; Pages &gt; scopemcp &gt; Settings &gt; Variables and Secrets,
+          or run <code>npx wrangler secret put SETUP_CODE</code>.
+        </p>
+      )}
+      {setup && setup.setupCodeConfigured !== false && (
         <form onSubmit={submit}>
           {setup.link && (
             <p>Sign in with Notion to link your existing account and keep your data.</p>

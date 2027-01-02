@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --local",
-    "typegen": "wrangler types src/worker-configuration.d.ts",
+    "dev": "wrangler dev --local --config ../../wrangler.jsonc",
+    "typegen": "wrangler types --config ../../wrangler.jsonc src/worker-configuration.d.ts",
     "test:conformance": "tsc -p test/conformance --noEmit && vitest run test/conformance.test.ts",
     "test:e2e": "vitest run test/bundle.test.ts test/e2e.test.ts"
   },

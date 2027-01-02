@@ -301,6 +301,15 @@ describe('Notion sign-in pages', () => {
     expect(findAll(container, 'input')).toEqual([]);
   });
 
+  it('shows the missing setup secret and hides the setup form', async () => {
+    serve({
+      'GET /api/setup': { body: { required: true, link: false, setupCodeConfigured: false } },
+    });
+    await mount('/ui/setup');
+    expect(find(container, '[role=alert]').textContent).toContain('SETUP_CODE');
+    expect(findAll(container, 'input[name=setupCode]')).toEqual([]);
+  });
+
   it('submits the setup code and preserves the original consent request', async () => {
     serve({
       'GET /api/setup': { body: { required: true, link: true } },

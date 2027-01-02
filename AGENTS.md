@@ -93,3 +93,16 @@ Never enable `PRAGMA foreign_keys = ON` before running Drizzle migrations, and a
   plus CSRF, plus the approval `csrfNonce` for expansions) saves a scope or decides an expansion.
 - The status ticket travels only in result `_meta`, is distinct from the bind ticket and
   approval request ID, and returns the same opaque expired result for every mismatch.
+
+### 8. Workers secrets stay out of Durable Object storage and the issuer origin is pinned at first setup (#45)
+
+- On Cloudflare Workers, `VAULT_MASTER_KEY` is a deploy-time Worker secret. Never store it
+  next to the data it protects in Durable Object storage.
+- Missing or invalid secrets fail closed with HTTP 503 on the routes that require them
+  and never echo their values.
+- With `PUBLIC_BASE_URL` unset, pin the issuer origin in Durable Object SQLite
+  (`instance_settings`) inside the first owner-linking transaction. Only HTTPS and
+  loopback HTTP origins can be pinned.
+- Requests on other origins use the stored pin without changing it. OAuth and MCP return
+  HTTP 503 before setup. An explicit `PUBLIC_BASE_URL` takes precedence. A linked database
+  with neither an explicit URL nor a pin fails closed.

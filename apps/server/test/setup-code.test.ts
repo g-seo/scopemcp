@@ -94,7 +94,10 @@ it('fails closed when the app has no configured setup code', async () => {
   try {
     const response = await app.fetch('/api/setup', json({ setupCode: TEST_SETUP_CODE }));
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: 'setup_code_not_configured' });
+    expect(await response.json()).toEqual({
+      error: 'setup_code_not_configured',
+      message: expect.stringContaining('SETUP_CODE'),
+    });
   } finally {
     app.db.$client.close();
   }

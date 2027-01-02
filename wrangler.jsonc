@@ -1,6 +1,6 @@
 {
   "name": "scopemcp",
-  "main": "src/index.ts",
+  "main": "apps/worker/src/index.ts",
   "compatibility_date": "2026-12-17",
   "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
   "durable_objects": {
@@ -8,7 +8,7 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ScopeMcpDurableObject"] }],
   "assets": {
-    "directory": "../web/dist",
+    "directory": "apps/web/dist",
     "binding": "ASSETS",
     "run_worker_first": true,
     "html_handling": "none",
@@ -16,11 +16,12 @@
   },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "alias": {
-    "@scopemcp/adapter-sdk": "../../packages/adapter-sdk/src/index.ts",
-    "@scopemcp/core": "../../packages/core/src/index.ts",
-    "@scopemcp/adapter-notion": "../../packages/adapter-notion/src/index.ts",
-    "@scopemcp/adapter-gdrive": "../../packages/adapter-gdrive/src/index.ts",
-    "@scopemcp/server": "../server/src/index.ts"
+    "@scopemcp/adapter-sdk": "./packages/adapter-sdk/src/index.ts",
+    "@scopemcp/core": "./packages/core/src/index.ts",
+    "@scopemcp/adapter-notion": "./packages/adapter-notion/src/index.ts",
+    "@scopemcp/adapter-gdrive": "./packages/adapter-gdrive/src/index.ts",
+    "@scopemcp/server": "./apps/server/src/index.ts"
   },
-  "vars": { "VAULT_KEY_ID": "default" }
+  "vars": { "VAULT_KEY_ID": "default" },
+  "keep_vars": true
 }

@@ -20,7 +20,8 @@
     "format": "biome check --write .",
     "test": "vitest run",
     "db:generate": "pnpm --filter @scopemcp/core run db:generate",
-    "start": "node --env-file-if-exists=.env apps/server/dist/main.js"
+    "start": "node --env-file-if-exists=.env apps/server/dist/main.js",
+    "deploy": "wrangler deploy"
   },
   "devDependencies": {
     "@biomejs/biome": "catalog:",
@@ -32,6 +33,17 @@
     "react": "catalog:",
     "react-dom": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
+  },
+  "cloudflare": {
+    "bindings": {
+      "VAULT_MASTER_KEY": {
+        "description": "Generate 32 random bytes with openssl rand -base64 32 and keep the value permanently. The key is never stored in Durable Object storage."
+      },
+      "SETUP_CODE": {
+        "description": "Use 16 to 512 printable ASCII characters without whitespace. Enter the code once at /ui/setup."
+      }
+    }
   }
 }
