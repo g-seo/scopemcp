@@ -157,14 +157,10 @@ it('renders styled sign-in, consent, and callback pages through the gateway', as
   }
 });
 
-it('provides three keyboard-operable theme choices and falls back to System', () => {
+it('provides one named theme button and follows the device by default', () => {
   const header = renderToStaticMarkup(createElement(AppHeader));
-  expect(header).toContain('role="group" aria-label="Theme"');
-  expect([...header.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((match) => match[1])).toEqual([
-    'System',
-    'Light',
-    'Dark',
-  ]);
+  expect(header.match(/<button/g)).toHaveLength(1);
+  expect(header).toContain('aria-label="Switch to dark theme"');
 
   expect(readTheme()).toBe('system');
   expect(readTheme({ getItem: () => null })).toBe('system');

@@ -138,13 +138,21 @@ export function BindPage() {
   return (
     <main className="page-card">
       <h1>Scope for this conversation</h1>
-      <p>Select Notion and Google Drive scopes together and save them at once.</p>
+      {state !== 'saved' && state !== 'invalid' && (
+        <p>Select Notion and Google Drive scopes together and save them at once.</p>
+      )}
       {error && <p role="alert">{error}</p>}
-      {state === 'loading' && !error && <p role="status">Checking</p>}
+      {state === 'loading' && !error && (
+        <p role="status" className="loading">
+          Checking
+        </p>
+      )}
       {state === 'invalid' && <p role="alert">{NEW_LINK}</p>}
       {state === 'saved' && (
         <>
-          <p role="status">Scope saved. Return to your Claude or ChatGPT conversation.</p>
+          <p role="status" className="success">
+            Scope saved. Return to your Claude or ChatGPT conversation.
+          </p>
           {allowed && <AllowedItems allowed={allowed} adapters={loaded?.adapters} />}
         </>
       )}

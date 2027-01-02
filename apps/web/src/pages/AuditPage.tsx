@@ -13,6 +13,14 @@ type Entry = {
   reasonCode: string;
 };
 const decisions = ['ALLOW', 'DENY', 'PENDING', 'APPROVED', 'REVOKED'];
+const decisionTones: Record<string, string> = {
+  ALLOW: 'success',
+  DENY: 'danger',
+  PENDING: 'warning',
+  APPROVED: 'info',
+};
+/** Suggestions only. A newly registered adapter can still be typed in. */
+const adapterIds = ['notion', 'gdrive', 'gateway'];
 
 export function AuditPage() {
   const [entries, setEntries] = useState<Entry[]>();
@@ -58,31 +66,40 @@ export function AuditPage() {
 
   return (
     <main>
-      <p>
-        <a href="/ui/">Dashboard</a>
-      </p>
       <h1>Audit log</h1>
-      <form onSubmit={applyFilter}>
-        <label>
-          Conversation ID <input name="sessionId" maxLength={128} />
-        </label>{' '}
-        <label>
-          Decision{' '}
+      <p className="muted">Client requests and scope changes, with the decision for each.</p>
+      <form className="filters" onSubmit={applyFilter}>
+        <label className="field">
+          Conversation ID
+          <input name="sessionId" maxLength={128} />
+        </label>
+        <label className="field">
+          Decision
           <select name="decision">
             <option value="">All</option>
             {decisions.map((decision) => (
               <option key={decision}>{decision}</option>
             ))}
           </select>
-        </label>{' '}
-        <label>
-          Adapter <input name="adapterId" maxLength={128} />
-        </label>{' '}
+        </label>
+        <label className="field">
+          Adapter
+          <input name="adapterId" maxLength={128} list="audit-adapters" />
+        </label>
+        <datalist id="audit-adapters">
+          {adapterIds.map((id) => (
+            <option key={id} value={id} />
+          ))}
+        </datalist>
         <button type="submit" disabled={busy}>
           Search
         </button>
       </form>
-      {busy && <p role="status">Loading</p>}
+      {busy && (
+        <p role="status" className="loading">
+          Loading
+        </p>
+      )}
       {error && <p role="alert">{error}</p>}
       {entries &&
         (entries.length ? (
@@ -94,13 +111,13 @@ export function AuditPage() {
                 <tr>
                   {[
                     'Time',
-                    'Conversation ID',
+                    'Decision',
                     'Adapter',
                     'Tool',
                     'Action',
-                    'Target ID',
-                    'Decision',
                     'Reason code',
+                    'Target ID',
+                    'Conversation ID',
                   ].map((label) => (
                     <th key={label} scope="col">
                       {label}
@@ -111,21 +128,35 @@ export function AuditPage() {
               <tbody>
                 {entries.map((entry) => (
                   <tr key={entry.id}>
-                    <td>{new Date(entry.ts).toLocaleString()}</td>
-                    <td>{entry.sessionId ?? '—'}</td>
+                    <td>
+                      <time dateTime={new Date(entry.ts).toISOString()}>
+                        {new Date(entry.ts).toLocaleDateString()}
+                        <br />
+                        {new Date(entry.ts).toLocaleTimeString()}
+                      </time>
+                    </td>
+                    <td>
+                      <span className={`badge ${decisionTones[entry.decision] ?? ''}`}>
+                        {entry.decision}
+                      </span>
+                    </td>
                     <td>{entry.adapterId}</td>
                     <td>{entry.tool}</td>
                     <td>{entry.action}</td>
-                    <td>{entry.targetId ?? '—'}</td>
-                    <td>{entry.decision}</td>
                     <td>{entry.reasonCode}</td>
+                    <td className="id">{entry.targetId ?? '—'}</td>
+                    <td className="id">{entry.sessionId ?? '—'}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         ) : (
-          <p>No audit log entries match the filters.</p>
+          <p className="empty">
+            {filter.size > 0
+              ? 'No audit log entries match the filters.'
+              : 'No requests yet. Entries appear here when a client uses ScopeMCP.'}
+          </p>
         ))}
     </main>
   );

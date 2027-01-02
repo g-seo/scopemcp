@@ -23,3 +23,19 @@ export function saveTheme(choice: ThemeChoice) {
     // The choice still applies to the current page.
   }
 }
+
+function darkQuery() {
+  return typeof window === 'undefined'
+    ? undefined
+    : window.matchMedia?.('(prefers-color-scheme: dark)');
+}
+
+export function systemTheme(): 'light' | 'dark' {
+  return darkQuery()?.matches ? 'dark' : 'light';
+}
+
+export function onSystemThemeChange(listener: () => void) {
+  const query = darkQuery();
+  query?.addEventListener('change', listener);
+  return () => query?.removeEventListener('change', listener);
+}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import {
   type AdapterStatus,
   api,
@@ -9,7 +9,9 @@ import {
   serviceName,
 } from '../api.js';
 import { CopyButton } from '../components/CopyButton.js';
+import { ResourceLabel, Separator } from '../components/ResourceLabel.js';
 import {
+  descendantsLabel,
   type ScopeNode,
   ScopePicker,
   type ScopeRuleInput,
@@ -253,28 +255,32 @@ export function SessionsPage() {
 
   return (
     <main>
-      <p>
-        <a href="/ui/">Dashboard</a>
-      </p>
       <h1>Conversation scopes</h1>
+      <p className="muted">Review, edit and revoke what each conversation or client can read.</p>
       {error && <p role="alert">{error}</p>}
-      {!error && !sessions && <p role="status">Loading</p>}
+      {!error && !sessions && (
+        <p role="status" className="loading">
+          Loading
+        </p>
+      )}
       {sessions && (
         <>
-          <section>
-            <h2>Create Profile URL</h2>
+          <CreateCard
+            title="Create Profile URL"
+            summary="For local clients, one URL for each task."
+          >
             <p>{PROFILE_HINT}</p>
-            <label>
-              Slug{' '}
+            <label className="field">
+              Slug
               <input
                 value={slug}
                 onChange={(event) => setSlug(event.target.value)}
                 maxLength={64}
                 disabled={busy}
               />
-            </label>{' '}
-            <label>
-              Name{' '}
+            </label>
+            <label className="field">
+              Name (optional)
               <input
                 value={profileLabel}
                 onChange={(event) => setProfileLabel(event.target.value)}
@@ -292,16 +298,21 @@ export function SessionsPage() {
               disabled={busy}
             />
             {createdUrl && (
-              <p>
-                <code>{createdUrl}</code>{' '}
-                <CopyButton key={createdUrl} value={createdUrl} label="Copy URL" />
-              </p>
+              <div className="created">
+                <p>Profile URL created. Add it to your client as a remote MCP server.</p>
+                <div className="copy-row">
+                  <code>{createdUrl}</code>
+                  <CopyButton key={createdUrl} value={createdUrl} label="Copy URL" />
+                </div>
+              </div>
             )}
-          </section>
-          <section>
-            <h2>Create signed session</h2>
-            <label>
-              Name{' '}
+          </CreateCard>
+          <CreateCard
+            title="Create signed session"
+            summary="For clients that can send a session code with each tool call."
+          >
+            <label className="field">
+              Name (optional)
               <input
                 value={signedLabel}
                 onChange={(event) => setSignedLabel(event.target.value)}
@@ -318,25 +329,41 @@ export function SessionsPage() {
               saveLabel="Create signed session"
               disabled={busy}
             />
-            {createdCode && <SignedCode token={createdCode.token} />}
-          </section>
+            {createdCode && (
+              <div className="created">
+                <SignedCode token={createdCode.token} />
+              </div>
+            )}
+          </CreateCard>
         </>
       )}
-      {sessions?.length === 0 && <p>No sessions are set up.</p>}
+      {sessions?.length === 0 && (
+        <p className="empty">
+          No sessions are set up. A conversation appears here after you save its scope from Claude
+          or ChatGPT.
+        </p>
+      )}
       {sessions?.map((session) => {
         const { bindingKind, profileUrl } = session;
         const active = session.status === 'active';
         const code = codes.get(session.id);
         return (
           <section key={session.id}>
-            <h2>{session.label}</h2>
-            <p>
-              {BINDING_LABELS[bindingKind] ?? bindingKind} · {active ? 'Active' : 'Revoked'}
-            </p>
+            <div className="card-header">
+              <h2>{session.label}</h2>
+              <div className="badges">
+                <span className="badge">{BINDING_LABELS[bindingKind] ?? bindingKind}</span>
+                <Separator />
+                <span className={`badge ${active ? 'success' : 'danger'}`}>
+                  {active ? 'Active' : 'Revoked'}
+                </span>
+              </div>
+            </div>
             {bindingKind === 'profile_url' && profileUrl && (
-              <p>
-                <code>{profileUrl}</code> <CopyButton value={profileUrl} label="Copy URL" />
-              </p>
+              <div className="copy-row">
+                <code>{profileUrl}</code>
+                <CopyButton value={profileUrl} label="Copy URL" />
+              </div>
             )}
             {bindingKind === 'profile_url' && session.status === 'revoked' && (
               <p>
@@ -347,41 +374,63 @@ export function SessionsPage() {
             )}
             {bindingKind === 'signed_token' && (
               <>
-                <p>
-                  {session.clientBound
-                    ? 'Connected to an OAuth client'
-                    : 'No OAuth client connected'}
-                </p>
-                {active && (
-                  <button type="button" disabled={busy} onClick={() => showCode(session)}>
-                    Show session code
-                  </button>
-                )}
-                {code && <SignedCode token={code} />}
-                {session.clientBound && (
-                  <button type="button" disabled={busy} onClick={() => resetClient(session)}>
-                    Reset client binding
-                  </button>
+                <div className="actions">
+                  <span className="muted">
+                    {session.clientBound
+                      ? 'Connected to an OAuth client'
+                      : 'No OAuth client connected'}
+                  </span>
+                  {active && (
+                    <button
+                      className="small"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => showCode(session)}
+                    >
+                      Show session code
+                    </button>
+                  )}
+                  {session.clientBound && (
+                    <button
+                      className="small"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => resetClient(session)}
+                    >
+                      Reset client binding
+                    </button>
+                  )}
+                </div>
+                {code && (
+                  <div className="created">
+                    <SignedCode token={code} />
+                  </div>
                 )}
               </>
             )}
-            {session.rules.length === 0 && <p>No page scopes.</p>}
-            <ul>
+            {session.rules.length === 0 && <p className="muted">No page scopes.</p>}
+            <ul className="rows">
               {session.rules.map((rule) => (
                 <li key={rule.id}>
-                  {serviceName(rule.adapterId, adapters)} ·{' '}
-                  {rule.displayLabel || rule.selector.resourceId}
-                  {rule.displayLabel !== rule.selector.resourceId && (
-                    <>
-                      {' '}
-                      · <code>{rule.selector.resourceId}</code>
-                    </>
-                  )}
-                  {rule.selector.includeDescendants && ' · Include contents'}
-                  {!isAdapterAvailable(adapters.find(({ id }) => id === rule.adapterId)) &&
-                    ' · Unavailable (paused until the service is reconnected)'}{' '}
+                  <ResourceLabel
+                    service={serviceName(rule.adapterId, adapters)}
+                    title={rule.displayLabel}
+                    resourceId={rule.selector.resourceId}
+                  >
+                    {rule.selector.includeDescendants && ` · ${descendantsLabel(rule.adapterId)}`}
+                    {!isAdapterAvailable(adapters.find(({ id }) => id === rule.adapterId)) && (
+                      <>
+                        {' '}
+                        <span className="badge warning">
+                          Unavailable (paused until the service is reconnected)
+                        </span>
+                      </>
+                    )}
+                  </ResourceLabel>{' '}
                   <button
+                    className="small danger"
                     type="button"
+                    aria-label={`Revoke this rule: ${rule.displayLabel || rule.selector.resourceId}`}
                     disabled={busy || editing === session.id}
                     onClick={() => revoke(session, rule)}
                   >
@@ -391,25 +440,32 @@ export function SessionsPage() {
               ))}
             </ul>
             {(bindingKind === 'anthropic_session' || bindingKind === 'openai_session') && (
-              <p>{HOST_EDIT_HINT}</p>
+              <p className="muted">{HOST_EDIT_HINT}</p>
             )}
-            {(bindingKind === 'profile_url' || bindingKind === 'signed_token') && (
-              <button
-                type="button"
-                disabled={busy}
-                aria-expanded={editing === session.id}
-                onClick={() => setEditing(editing === session.id ? '' : session.id)}
-              >
-                {editing === session.id ? 'Close scope editor' : 'Edit scope'}
-              </button>
-            )}{' '}
-            {active && (
-              <button type="button" disabled={busy} onClick={() => revoke(session)}>
-                Revoke entire session
-              </button>
-            )}
+            <div className="actions">
+              {(bindingKind === 'profile_url' || bindingKind === 'signed_token') && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-expanded={editing === session.id}
+                  onClick={() => setEditing(editing === session.id ? '' : session.id)}
+                >
+                  {editing === session.id ? 'Close scope editor' : 'Edit scope'}
+                </button>
+              )}
+              {active && (
+                <button
+                  className="danger end"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => revoke(session)}
+                >
+                  Revoke entire session
+                </button>
+              )}
+            </div>
             {editing === session.id && (
-              <>
+              <div className="editor">
                 {!active && <p>Saving a scope reactivates the session.</p>}
                 <ScopePicker
                   key={editorKey(session)}
@@ -423,7 +479,7 @@ export function SessionsPage() {
                   saveLabel="Save scope"
                   disabled={busy}
                 />
-              </>
+              </div>
             )}
           </section>
         );
@@ -432,13 +488,37 @@ export function SessionsPage() {
   );
 }
 
+/** A creation form that stays closed so the existing sessions are visible first. */
+function CreateCard({
+  title,
+  summary,
+  children,
+}: {
+  title: string;
+  summary: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="create-card">
+      <details>
+        <summary>
+          <h2>{title}</h2>
+          <span className="muted">{summary}</span>
+        </summary>
+        <div className="create-body">{children}</div>
+      </details>
+    </section>
+  );
+}
+
 function SignedCode({ token }: { token: string }) {
   return (
     <>
       <p>{SIGNED_HINT}</p>
-      <p>
-        <code>{token}</code> <CopyButton key={token} value={token} label="Copy session code" />
-      </p>
+      <div className="copy-row">
+        <code>{token}</code>
+        <CopyButton key={token} value={token} label="Copy session code" />
+      </div>
     </>
   );
 }

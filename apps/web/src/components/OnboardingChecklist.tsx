@@ -32,13 +32,17 @@ export function OnboardingChecklist() {
     }
   }
 
+  const done = items.filter((_, index) => checked[index] === '1').length;
   return (
     <section id="protection-boundary">
       <h2>Protection boundary checklist</h2>
-      <ul>
+      <p className="muted">
+        {done} of {items.length} done
+      </p>
+      <ul className="checklist">
         {items.map((item, index) => (
           <li key={item}>
-            <label>
+            <label className="check">
               <input
                 type="checkbox"
                 checked={checked[index] === '1'}
@@ -49,7 +53,7 @@ export function OnboardingChecklist() {
           </li>
         ))}
       </ul>
-      <p>Content already shown in a conversation or memory cannot be recalled.</p>
+      <p className="muted">Content already shown in a conversation or memory cannot be recalled.</p>
     </section>
   );
 }

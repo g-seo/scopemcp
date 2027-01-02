@@ -24,10 +24,12 @@ export function OnboardingPage({ pollMs }: { pollMs?: number }) {
     <main>
       <h1>Onboarding</h1>
       {error && <p role="alert">{error}</p>}
+      {session === undefined && !error && (
+        <p role="status" className="loading">
+          Loading
+        </p>
+      )}
       {session && <Onboarding csrfToken={session.csrfToken} pollMs={pollMs} checklist="inline" />}
-      <p>
-        <a href="/ui/">Back to dashboard</a>
-      </p>
     </main>
   );
 }

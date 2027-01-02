@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
-import { type AllowedSummary, api, loadSession } from '../api.js';
+import { type AllowedSummary, api, loadSession, serviceName } from '../api.js';
 import { AllowedItems } from '../components/AllowedItems.js';
+import { typeLabel } from '../components/ResourceLabel.js';
+import { descendantsLabel } from '../components/ScopePicker.js';
 
 type Approval = {
   id: string;
@@ -18,9 +20,15 @@ type ApprovalDetail = Approval & {
 
 const statusLabels = {
   PENDING: 'Pending approval',
-  APPROVED: 'Approved.',
+  APPROVED: 'Approved. Return to your conversation.',
   DENIED: 'Denied.',
   EXPIRED: 'The request expired.',
+};
+const statusTones = {
+  PENDING: 'warning',
+  APPROVED: 'success',
+  DENIED: 'danger',
+  EXPIRED: 'neutral',
 };
 
 const errors: Record<number, string> = {
@@ -94,57 +102,75 @@ export function ApprovalsPage({ id }: { id?: string }) {
     }
   }
 
+  const status =
+    approval?.status === 'PENDING' && !approval.csrfNonce ? 'EXPIRED' : approval?.status;
   return (
-    <main className="page-card">
-      <p>
-        <a href={id ? '/ui/approvals' : '/ui/'}>{id ? 'Approval requests' : 'Dashboard'}</a>
-      </p>
-      <h1>Scope expansion requests</h1>
+    <main className={id ? 'page-card' : undefined}>
+      {id && (
+        <p>
+          <a href="/ui/approvals">Approval requests</a>
+        </p>
+      )}
+      <h1>{id ? 'Scope expansion request' : 'Approval requests'}</h1>
+      {!id && <p className="muted">Clients ask here to read items outside their current scope.</p>}
       {error && <p role="alert">{error}</p>}
-      {!error && !approval && !approvals && <p role="status">Loading</p>}
+      {!error && !approval && !approvals && (
+        <p role="status" className="loading">
+          Loading
+        </p>
+      )}
       {approvals &&
         (approvals.length ? (
-          <ul>
+          <ul className="rows links">
             {approvals.map((item) => (
               <li key={item.id}>
-                <a href={`/ui/approvals/${item.id}`}>
-                  {item.session.label} · {item.selector.resourceId}
-                </a>
+                <a href={`/ui/approvals/${item.id}`}>{item.session.label}</a>
+                <div className="resource-meta">
+                  <span className="badge">{serviceName(item.adapterId)}</span>{' '}
+                  {typeLabel(item.selector.resourceType)} · <code>{item.selector.resourceId}</code>
+                  {item.selector.includeDescendants && ` · ${descendantsLabel(item.adapterId)}`}
+                </div>
+                <blockquote>{item.reason}</blockquote>
               </li>
             ))}
           </ul>
         ) : (
-          <p>No pending approval requests.</p>
+          <p className="empty">No pending approval requests.</p>
         ))}
-      {approval && (
+      {approval && status && (
         <>
-          <dl>
-            <dt>Target page</dt>
-            <dd>
-              {approval.adapterId} · {approval.selector.resourceType} ·{' '}
-              <code>{approval.selector.resourceId}</code>
-            </dd>
-            <dt>Include subpages</dt>
-            <dd>{approval.selector.includeDescendants ? 'Yes' : 'No'}</dd>
-            <dt>Reason</dt>
-            <dd>{approval.reason}</dd>
-            <dt>Target conversation</dt>
-            <dd>
-              {approval.session.label} · <code>{approval.session.id}</code>
-            </dd>
-          </dl>
-          <p role="status">
-            {
-              statusLabels[
-                approval.status === 'PENDING' && !approval.csrfNonce ? 'EXPIRED' : approval.status
-              ]
-            }
+          <p role="status" className={statusTones[status]}>
+            {statusLabels[status]}
           </p>
           {approval.status === 'APPROVED' && approval.allowed && (
             <AllowedItems allowed={approval.allowed} />
           )}
+          <dl>
+            <dt>Requested item</dt>
+            <dd>
+              {serviceName(approval.adapterId)} · {typeLabel(approval.selector.resourceType)}
+              <br />
+              <code>{approval.selector.resourceId}</code>
+            </dd>
+            <dt>{descendantsLabel(approval.adapterId)}</dt>
+            <dd>
+              {approval.selector.includeDescendants
+                ? 'Yes. The client can also read everything below this item.'
+                : 'No'}
+            </dd>
+            <dt>Reason given by the client</dt>
+            <dd>
+              <blockquote>{approval.reason}</blockquote>
+            </dd>
+            <dt>Conversation</dt>
+            <dd>
+              {approval.session.label}
+              <br />
+              <code>{approval.session.id}</code>
+            </dd>
+          </dl>
           {approval.csrfNonce && (
-            <>
+            <div className="actions">
               <button
                 className="primary"
                 type="button"
@@ -152,11 +178,11 @@ export function ApprovalsPage({ id }: { id?: string }) {
                 onClick={() => decide('approve')}
               >
                 Approve
-              </button>{' '}
+              </button>
               <button type="button" disabled={busy} onClick={() => decide('deny')}>
                 Deny
               </button>
-            </>
+            </div>
           )}
         </>
       )}

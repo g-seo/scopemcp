@@ -61,15 +61,14 @@ a { color: var(--color-accent); text-underline-offset: 0.18em; }
 button, .button {
   display: inline-block;
   max-inline-size: 100%;
-  min-block-size: 2.375rem;
-  padding: var(--space-1) var(--space-3);
+  min-block-size: 2.5rem;
+  padding: var(--space-2) var(--space-4);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-text);
   cursor: pointer;
-  font: inherit;
-  font-weight: 600;
+  font: 600 var(--text-sm)/1.5 var(--font-sans);
   text-decoration: none;
 }
 button:hover, .button:hover { background: var(--color-surface-2); }
@@ -78,6 +77,7 @@ button:hover, .button:hover { background: var(--color-surface-2); }
   background: var(--color-accent);
   border-color: var(--color-accent);
 }
+form { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-block-start: var(--space-5); }
 :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 code { font-family: var(--font-mono); overflow-wrap: anywhere; }
 `;

@@ -226,15 +226,37 @@ it('stops on session expiry and links back to sign-in', async () => {
   expect(reads).toBe(expiredReads);
 });
 
-it('stores the Light and Dark choices and restores the system theme', async () => {
+it.each([
+  ['light', 'dark'],
+  ['dark', 'light'],
+] as const)('overrides a %s device theme and follows the device again', async (device, other) => {
+  let matches = device === 'dark';
+  const listeners = new Set<() => void>();
+  vi.stubGlobal('matchMedia', () => ({
+    get matches() {
+      return matches;
+    },
+    addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+  }));
   await mount('/ui/onboarding');
-  for (const [label, value] of [
-    ['Light', 'light'],
-    ['Dark', 'dark'],
-    ['System', 'system'],
-  ] as const) {
-    await click(label, find('[aria-label="Theme"]'));
-    expect(document.documentElement.dataset.theme).toBe(value === 'system' ? undefined : value);
-    expect(localStorage.getItem('scopemcp.theme')).toBe(value);
-  }
+  const toggle = find<HTMLButtonElement>('header button');
+  const press = () => act(async () => toggle.click());
+  const label = () => toggle.getAttribute('aria-label');
+  expect(label()).toBe(`Switch to ${other} theme`);
+
+  await press();
+  expect(document.documentElement.dataset.theme).toBe(other);
+  expect(localStorage.getItem('scopemcp.theme')).toBe(other);
+  expect(label()).toBe(`Switch to ${device} theme`);
+
+  // Switching back matches the device, so the page follows later device changes too.
+  await press();
+  expect(document.documentElement.dataset.theme).toBeUndefined();
+  expect(localStorage.getItem('scopemcp.theme')).toBe('system');
+  matches = !matches;
+  await act(async () => {
+    for (const listener of listeners) listener();
+  });
+  expect(label()).toBe(`Switch to ${device} theme`);
 });

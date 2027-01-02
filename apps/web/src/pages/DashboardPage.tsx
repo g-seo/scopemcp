@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { type AdapterStatus, api, type GatewayStatus, type Session } from '../api.js';
+import { CopyButton } from '../components/CopyButton.js';
 import { Onboarding } from '../components/Onboarding.js';
 import { OnboardingChecklist } from '../components/OnboardingChecklist.js';
+import { Separator } from '../components/ResourceLabel.js';
 
 type Status = GatewayStatus;
 
@@ -10,6 +12,10 @@ const adapterStatusLabels: Record<string, string> = {
   not_connected: 'Not connected',
   not_configured: 'Server setup required',
   reauth_required: 'Reauthorization required',
+};
+const adapterStatusTones: Record<string, string> = {
+  active: 'success',
+  reauth_required: 'warning',
 };
 
 /** The exact OAuth redirect URI to register for the operator's Google Cloud OAuth client. */
@@ -35,18 +41,25 @@ function AdapterNotice({
     return (
       <div>
         <p>
-          To connect Google Drive, create a Google Cloud OAuth client, set both{' '}
-          <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> on the server, and
-          restart the server.
-        </p>
-        <p>
-          In the OAuth client settings, add this callback URL exactly as shown to the list of
-          authorized redirect URIs. <code>{googleCallbackUrl(publicBaseUrl)}</code>
-        </p>
-        <p>
           Until setup is complete, Google Drive scopes are paused and ScopeMCP sends no requests to
           Google. Notion keeps working.
         </p>
+        <details>
+          <summary>Show server setup steps</summary>
+          <p>
+            To connect Google Drive, create a Google Cloud OAuth client, set both{' '}
+            <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> on the server, and
+            restart the server.
+          </p>
+          <p>
+            In the OAuth client settings, add this callback URL exactly as shown to the list of
+            authorized redirect URIs.
+          </p>
+          <div className="copy-row">
+            <code>{googleCallbackUrl(publicBaseUrl)}</code>
+            <CopyButton value={googleCallbackUrl(publicBaseUrl)} label="Copy callback URL" />
+          </div>
+        </details>
       </div>
     );
   }
@@ -78,6 +91,12 @@ function AdapterNotice({
     );
   }
   return null;
+}
+
+function disconnectWarning(adapter: AdapterStatus) {
+  return adapter.id === 'gdrive'
+    ? 'Disconnect Google Drive? This deletes all Google Drive scopes and pending Google Drive approval requests.'
+    : `Disconnect ${adapter.displayName}? Its scopes are paused until you reconnect.`;
 }
 
 export function DashboardPage() {
@@ -113,6 +132,7 @@ export function DashboardPage() {
   async function updateConnection(adapter: AdapterStatus, action: 'connect' | 'disconnect') {
     // An unconfigured service is never contacted.
     if (!session || !adapter.configured) return;
+    if (action === 'disconnect' && !window.confirm(disconnectWarning(adapter))) return;
     const adapterId = adapter.id;
     setBusy(true);
     setError('');
@@ -160,8 +180,27 @@ export function DashboardPage() {
   const query = new URLSearchParams(window.location.search);
   return (
     <main>
-      <h1>ScopeMCP</h1>
-      {query.has('connected') && <p role="status">Connected.</p>}
+      <div className="page-header">
+        <h1>Dashboard</h1>
+        {session && (
+          <div className="actions">
+            <span
+              className={`badge ${health === 'OK' ? 'success' : health === 'Checking' ? '' : 'danger'}`}
+            >
+              Gateway status: {health}
+            </span>
+            <span className="muted">{session.user.label}</span>
+            <button className="small" type="button" disabled={busy} onClick={logout}>
+              Sign out
+            </button>
+          </div>
+        )}
+      </div>
+      {query.has('connected') && (
+        <p role="status" className="success">
+          Connected.
+        </p>
+      )}
       {query.has('connect_error') && (
         <p role="alert">
           {query.get('reason') === 'different_account'
@@ -170,79 +209,74 @@ export function DashboardPage() {
         </p>
       )}
       {error && <p role="alert">{error}</p>}
-      {!session && !error && <p role="status">Checking</p>}
+      {!session && !error && (
+        <p role="status" className="loading">
+          Checking
+        </p>
+      )}
       {session && (
-        <>
-          <p>
-            {session.user.label}{' '}
-            <button type="button" disabled={busy} onClick={logout}>
-              Sign out
-            </button>
-          </p>
-          <p>Gateway status {health}</p>
-          <Onboarding
-            key={onboardingRevision}
-            csrfToken={session.csrfToken}
-            checklist="link"
-            collapsible
-          />
-        </>
+        <Onboarding
+          key={onboardingRevision}
+          csrfToken={session.csrfToken}
+          checklist="link"
+          collapsible
+        />
       )}
       {status && (
         <>
-          <h2>MCP connection URL</h2>
-          <p>
-            <code>{status.mcpUrl}</code>
-          </p>
-          <p>Enter this URL as a custom connector in Claude or ChatGPT.</p>
-          <p>
-            For clients that do not send conversation information, create a Profile URL or a signed
-            session code on the Conversation scopes page.
-          </p>
-          <nav aria-label="Scope management">
-            <ul>
-              <li>
-                <a href="/ui/onboarding">Onboarding</a>
-              </li>
-              <li>
-                <a href="/ui/approvals">Approval requests</a>
-              </li>
-              <li>
-                <a href="/ui/sessions">Conversation scopes · Profile URL · Signed sessions</a>
-              </li>
-              <li>
-                <a href="/ui/audit">Audit log</a>
-              </li>
+          <section>
+            <h2>MCP connection URL</h2>
+            <p>Enter this URL as a custom connector in Claude or ChatGPT.</p>
+            <div className="copy-row">
+              <code>{status.mcpUrl}</code>
+              <CopyButton value={status.mcpUrl} label="Copy MCP URL" />
+            </div>
+            <p className="muted">
+              For clients that do not send conversation information, create a Profile URL or a
+              signed session code on the <a href="/ui/sessions">Conversation scopes</a> page.
+            </p>
+          </section>
+          <section>
+            <h2>Service connections</h2>
+            <ul className="services">
+              {status.adapters.map((adapter) => (
+                <li className="service" key={adapter.id}>
+                  <div className="service-header">
+                    <div>
+                      <strong>{adapter.displayName}</strong>
+                      <Separator />
+                      <span className={`badge ${adapterStatusTones[adapter.status] ?? ''}`}>
+                        {adapterStatusLabels[adapter.status] ?? adapter.status}
+                      </span>
+                    </div>
+                    <div className="actions">
+                      <button
+                        type="button"
+                        className={
+                          adapter.configured && adapter.status !== 'active' ? 'primary' : undefined
+                        }
+                        disabled={busy || !adapter.configured}
+                        onClick={() => updateConnection(adapter, 'connect')}
+                      >
+                        {connected(adapter) ? 'Reconnect' : 'Connect'}
+                      </button>
+                      {connected(adapter) && (
+                        <button
+                          className="danger"
+                          type="button"
+                          disabled={busy}
+                          onClick={() => updateConnection(adapter, 'disconnect')}
+                        >
+                          Disconnect
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <AdapterNotice adapter={adapter} publicBaseUrl={status.publicBaseUrl} />
+                </li>
+              ))}
             </ul>
-          </nav>
-          <h2>Service connections</h2>
-          <ul className="service-list">
-            {status.adapters.map((adapter) => (
-              <li key={adapter.id}>
-                {adapter.displayName} · {adapterStatusLabels[adapter.status] ?? adapter.status}{' '}
-                <button
-                  type="button"
-                  disabled={busy || !adapter.configured}
-                  onClick={() => updateConnection(adapter, 'connect')}
-                >
-                  {connected(adapter) ? 'Reconnect' : 'Connect'}
-                </button>
-                {connected(adapter) && (
-                  <>
-                    {' '}
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => updateConnection(adapter, 'disconnect')}
-                    >
-                      Disconnect
-                    </button>
-                  </>
-                )}
-                <AdapterNotice adapter={adapter} publicBaseUrl={status.publicBaseUrl} />
-              </li>
-            ))}
-          </ul>
+          </section>
           <OnboardingChecklist />
         </>
       )}
