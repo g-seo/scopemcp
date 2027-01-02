@@ -278,6 +278,9 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@22.20.8)(jsdom@28.1.0(supports-color@10.2.2))(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(tsx@4.23.16))
+      wrangler:
+        specifier: 'catalog:'
+        version: 4.177.0(@types/node@22.20.8)(vitest@5.1.2(@types/node@22.20.8)(jsdom@28.1.0(supports-color@10.2.2))(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(tsx@4.23.16)))
 
   apps/server:
     dependencies:
@@ -2803,7 +2806,7 @@ snapshots:
 
   '@types/ws@8.5.10':
     dependencies:
-      '@types/node': 26.6.12
+      '@types/node': 22.20.8
 
   '@types/yargs-parser@21.0.3': {}
 

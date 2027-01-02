@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { basename, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
 export const workerRoot = join(import.meta.dirname, '../..');
+export const repoRoot = join(workerRoot, '../..');
 export const wranglerBin = join(workerRoot, 'node_modules/wrangler/bin/wrangler.js');
 
 async function freePort(): Promise<number> {
@@ -23,17 +24,19 @@ async function freePort(): Promise<number> {
 }
 
 export async function startWrangler({
-  config = 'wrangler.jsonc',
+  config = '../../wrangler.jsonc',
   persistTo,
   vars = {},
   readyPath = '/healthz',
+  port: requestedPort,
 }: {
   config?: string;
   persistTo: string;
   vars?: Record<string, string>;
   readyPath?: string;
+  port?: number;
 }) {
-  const [port, inspector] = await Promise.all([freePort(), freePort()]);
+  const [port, inspector] = await Promise.all([requestedPort ?? freePort(), freePort()]);
   const url = `http://127.0.0.1:${port}`;
   const child = spawn(
     process.execPath,
@@ -101,7 +104,7 @@ export async function startWrangler({
     try {
       const response = await fetch(url + readyPath, { signal: AbortSignal.timeout(2_000) });
       await response.body?.cancel();
-      return { url, stop, output: () => output };
+      return { url, port, stop, output: () => output };
     } catch {
       await setTimeout(200);
     }
@@ -115,4 +118,11 @@ export function persistedDoFiles(dir: string): string[] {
   return readdirSync(root, { recursive: true, encoding: 'utf8' })
     .filter((name) => name.endsWith('.sqlite') && basename(name) !== 'metadata.sqlite')
     .map((name) => join(root, name));
+}
+
+export function persistedDoBytes(dir: string): Buffer[] {
+  const root = join(dir, 'v3', 'do');
+  return readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => readFileSync(join(entry.parentPath, entry.name)));
 }
