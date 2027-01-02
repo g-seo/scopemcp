@@ -33,6 +33,24 @@ services that you connect to ScopeMCP. In Claude and ChatGPT, turn off both the 
 Notion connector and the built-in Google Drive connector. The dashboard checklist lists these
 steps. Content that has already appeared in a conversation or in memory cannot be recalled.
 
+## Install on Cloudflare Workers
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/g-seo/scopemcp)
+
+The Workers Free plan supports ScopeMCP's SQLite-backed Durable Object. When prompted, enter
+`VAULT_MASTER_KEY` (generate it with `openssl rand -base64 32` and keep it for the lifetime
+of your data) and a separate `SETUP_CODE` (16 to 512 printable ASCII characters without
+whitespace).
+
+If the deploy flow skips the prompts, add both values as **Secret** under **Workers & Pages →
+scopemcp → Settings → Variables and Secrets** and deploy.
+
+Open `https://<worker>.workers.dev/ui/setup`, enter the setup code, and sign in with Notion.
+First setup pins that origin for your MCP connectors.
+
+See [updates](docs/CLOUDFLARE_WORKERS.md#updates), [custom domains](docs/CLOUDFLARE_WORKERS.md#optional-custom-domain),
+and the [live verification runbook](docs/CLOUDFLARE_LIVE_VERIFICATION.md).
+
 ## Development
 
 You need Node.js 22.12 or later.
@@ -354,6 +372,7 @@ The design documents are in Korean.
 - [Specification](docs/SPEC_DRAFT.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Cloudflare Workers](docs/CLOUDFLARE_WORKERS.md)
+- [Cloudflare live verification](docs/CLOUDFLARE_LIVE_VERIFICATION.md)
 
 ## License
 

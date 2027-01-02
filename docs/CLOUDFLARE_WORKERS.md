@@ -6,28 +6,96 @@ The object runs the same Hono app as Node and applies Drizzle migrations inside
 through the app's `/ui` routes. With `run_worker_first`, the Worker also handles asset requests.
 Node and Docker continue to run `@hono/node-server` with `better-sqlite3`.
 
-## Local development
+## Deploy on the Free plan
 
-Wrangler requires Node.js 22.19.0 or later.
+Use the [README Deploy to Cloudflare button](../README.md#install-on-cloudflare-workers)
+and connect the new GitHub repository to Workers Builds. Keep the build root at the
+repository root so the build can access the pnpm workspace and Wrangler can upload
+`apps/web/dist`. The root scripts are `pnpm build` and `pnpm run deploy`. The SQLite-backed
+Durable Object uses the Free-plan `new_sqlite_classes` migration. [Cloudflare deploy button documentation](https://developers.cloudflare.com/workers/platform/deploy-buttons/)
 
-In `apps/worker/.dev.vars`, set `PUBLIC_BASE_URL=http://127.0.0.1:8787` and
-`VAULT_MASTER_KEY` to a local secret containing 32 random bytes encoded as base64 or hex. Set `SETUP_CODE` to
-16 to 512 printable ASCII characters without whitespace. Open `/ui/setup` to enter the code
-and sign in with Notion.
-From the repository root, build the UI and start local workerd.
+### Secrets and fallback
+
+Supply these two Worker runtime secrets when prompted.
+
+- `VAULT_MASTER_KEY` is 32 random bytes encoded as base64 or hex. Generate a key with
+  `openssl rand -base64 32` and keep it for the lifetime of the encrypted data.
+- `SETUP_CODE` is 16 to 512 printable ASCII characters without whitespace. Enter it once
+  at `/ui/setup`, then sign in with Notion to link the owner.
+
+If the prompts are unavailable, add both values as **Secret** under **Workers & Pages →
+scopemcp → Settings → Variables and Secrets** and deploy. For CLI-managed Workers, run
+`pnpm exec wrangler secret put VAULT_MASTER_KEY` and `pnpm exec wrangler secret put SETUP_CODE`
+from the repository root.
+
+Durable Object storage holds encrypted credentials and key IDs. The key stays in the
+Worker binding. For rotation, set a new `VAULT_KEY_ID` in `wrangler.jsonc` and a new
+`VAULT_MASTER_KEY` secret. Retain old keys in the `VAULT_PREVIOUS_KEYS` secret using comma-separated `key_id:key` entries.
+A missing or invalid vault key returns HTTP 503 with `server_misconfigured`. The setup
+page identifies the binding to fix. With a valid vault key and no setup code, `/healthz`
+returns HTTP 200 and setup reports `setup_code_not_configured` on submission.
+
+### Public origin
+
+Open the Worker's intended public HTTPS URL at `/ui/setup`. With `PUBLIC_BASE_URL` unset,
+the successful Notion owner-linking transaction pins this origin in the Durable Object
+SQLite table `instance_settings`. Local development also accepts loopback HTTP. OAuth
+and MCP return HTTP 503 with `setup_required` until setup succeeds. After setup, every
+request uses the pinned origin for advertised URLs, including requests sent through
+another hostname.
+
+An explicit `PUBLIC_BASE_URL` takes precedence. If an older deployment already linked
+its owner without a pin, keep or set `PUBLIC_BASE_URL` to the origin its clients use.
+The Worker returns HTTP 503 until this variable is configured.
+
+## Updates
+
+For a Deploy-to-Cloudflare installation, sync the repository in your GitHub account.
+Add the upstream remote once, then pull updates and push to the branch connected to
+Workers Builds. The push triggers a build and deployment.
 
 ```sh
+git remote add upstream https://github.com/g-seo/scopemcp
+git pull upstream main
+git push
+```
+
+For a CLI-managed installation, update and redeploy the same Worker from the repository root.
+
+```sh
+git pull
+pnpm install --frozen-lockfile
+pnpm build
+pnpm run deploy
+```
+
+On startup the Durable Object applies Drizzle migrations inside `blockConcurrencyWhile`
+before serving requests. The same Worker and Durable Object retain SQLite data and the
+pinned origin. Worker secrets and dashboard-only variables persist (`keep_vars`), and existing
+MCP connectors continue to work with the same URL and vault key. Use the
+[live verification runbook](CLOUDFLARE_LIVE_VERIFICATION.md) to check an upgrade.
+
+## Optional custom domain
+
+Add the custom domain in the Cloudflare dashboard under **Workers & Pages → scopemcp →
+Settings → Domains & Routes**. Set the Worker variable `PUBLIC_BASE_URL` to
+`https://<domain>` and deploy. The OAuth issuer and resource URL change. Remove and
+re-add the claude.ai and ChatGPT connectors using `https://<domain>/mcp` and complete OAuth
+again. Unsetting the variable restores the pinned origin if the instance has one.
+
+## Local development
+
+Wrangler requires Node.js 22.19.0 or later. From the repository root, copy the example
+and fill in both secrets with local values. `PUBLIC_BASE_URL` is optional.
+
+```sh
+cp .dev.vars.example .dev.vars
 pnpm --filter @scopemcp/web run build
 pnpm --filter @scopemcp/worker dev
 ```
 
-The UI is at `http://127.0.0.1:8787/ui/`. Use the same local key across restarts to keep
-existing encrypted credentials readable. On Cloudflare, set `VAULT_MASTER_KEY` as a Worker
-secret. Durable Object storage holds encrypted credentials and key IDs. The key itself stays
-in the Worker binding. For rotation, set a new `VAULT_KEY_ID` and `VAULT_MASTER_KEY`, and keep
-old keys in the `VAULT_PREVIOUS_KEYS` secret using comma-separated `key_id:key` entries.
-Missing or invalid Worker configuration, including an unset key, returns HTTP 503 with
-`server_misconfigured`.
+Open `http://127.0.0.1:8787/ui/setup` and sign in with Notion after entering the code.
+Use the same local key and origin across restarts.
 
 ## Eviction and restart
 
@@ -48,7 +116,7 @@ and timers](https://developers.cloudflare.com/workers/runtime-apis/performance/)
 ## Post-merge Free-plan CPU measurement
 
 Cloudflare Workers Free includes **10 ms CPU per invocation**.
-Run the live measurements manually after merge, or alongside #45. Record CPU limit
+Run the live measurements manually after merge with deployment approval. Record CPU limit
 errors for any routes that exceed the budget. [Cloudflare Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/)
 
 1. Use a test Worker on a Cloudflare Free account and note the commit, date, and authentication
@@ -56,7 +124,6 @@ errors for any routes that exceed the budget. [Cloudflare Workers pricing](https
 
    ```sh
    pnpm --filter @scopemcp/web run build
-   cd apps/worker
    pnpm exec wrangler login
    pnpm exec wrangler secret put VAULT_MASTER_KEY
    pnpm exec wrangler secret put SETUP_CODE
@@ -64,8 +131,7 @@ errors for any routes that exceed the budget. [Cloudflare Workers pricing](https
 
    Supply a fresh base64- or hex-encoded 32-byte key and a separate setup code at the prompts. If Wrangler offers to
    create the Worker before setting its first secret, confirm for this test deployment.
-2. Set `vars.PUBLIC_BASE_URL` in `wrangler.jsonc` to the test Worker's exact HTTPS origin,
-   such as `https://scopemcp.<account-subdomain>.workers.dev`. Enable Workers Logs by setting
+2. Enable Workers Logs by setting
    `observability.enabled` to `true` with `observability.head_sampling_rate` set to `1`.
    Deploy and verify that `/healthz` returns HTTP 200.
 
